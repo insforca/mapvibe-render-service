@@ -43,7 +43,7 @@ const snapshot = {
 const loadStyle = vi.fn();
 const viewport = vi.fn();
 type Draw = (err: Error | null, pixels?: Buffer) => void;
-const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, Buffer.alloc(width * height * 4)));
+const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, Buffer.alloc(width * height * 4, 255)));
 let server: Server;
 let time = Date.UTC(2030, 0, 1);
 
@@ -234,6 +234,17 @@ describe('POST /proof', () => {
     expect((await post({ snapshot })).status).toBe(200);
   });
 
+  it('refuses an empty framebuffer with a 500 and a safe [EMPTY-FRAMEBUFFER] log line', async () => {
+    renderFrame.mockImplementationOnce((w, h, cb) => cb(null, Buffer.alloc(w * h * 4)));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failed = await post({ snapshot });
+    const lines = err.mock.calls.map(c => c.join(' '));
+    err.mockRestore();
+    expect(failed.status).toBe(500);
+    expect(lines.some(l => l.includes('[proof] [EMPTY-FRAMEBUFFER] [render] empty framebuffer'))).toBe(true);
+    expect(lines.join('\n')).not.toContain(snapshot.displayCity);
+  });
+
   it('rejects invalid PNG output before sending image headers', async () => {
     vi.spyOn(printPng, 'encodePrintPng').mockResolvedValueOnce(Buffer.from('invalid PNG'));
     const result = await post({ snapshot, maxHeight: 80 });
@@ -244,7 +255,7 @@ describe('POST /proof', () => {
   it('declines competing proofs while a render holds the slot', async () => {
     let finish!: () => void;
     const started = new Promise<void>(resolve => renderFrame.mockImplementationOnce((w, h, cb) => {
-      finish = () => cb(null, Buffer.alloc(w * h * 4));
+      finish = () => cb(null, Buffer.alloc(w * h * 4, 255));
       resolve();
     }));
     const first = post({ snapshot });

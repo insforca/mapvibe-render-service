@@ -23,6 +23,7 @@
  */
 import express, { Request, Response } from 'express';
 import { timingSafeEqual, createHmac } from 'crypto';
+import { assertFramebufferDrawn, EmptyFramebufferError } from './framebuffer-check.js';
 import { existsSync } from 'fs';
 import { join, basename } from 'path';
 import { put } from '@vercel/blob';
@@ -616,6 +617,7 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   if (rawRgba.length !== bufW * bufH * 4) {
     throw new Error(`[render] framebuffer is ${rawRgba.length} bytes, expected ${bufW}×${bufH} at ratio ${camera.pixelRatio}`);
   }
+  assertFramebufferDrawn(rawRgba, bufW, bufH, `ratio ${camera.pixelRatio}`);
   // Terraink draws the GL canvas into the export bitmap. When the output is
   // smaller than the internal map, ratio stays 1 and this scale-down keeps
   // stroke weight proportional. A 1px float remainder takes the same path.
@@ -1040,6 +1042,9 @@ async function renderConfigToPng(
   } catch (err) {
     if (err instanceof ProofInputError) throw err;
     if (!proof) console.error('[fulfill] Render error:', err);
+    // A proof hides render errors (they can quote snapshot text), but an empty
+    // framebuffer means the GL path is broken for orders too: log it, safely.
+    else if (err instanceof EmptyFramebufferError) console.error(`[proof] [EMPTY-FRAMEBUFFER] ${err.message}`);
     return { ok: false, kind: 'failed' };
   }
 
