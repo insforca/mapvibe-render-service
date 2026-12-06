@@ -38,13 +38,29 @@ function withMarkers(snapshot) {
   };
 }
 
+// A size outside the catalogue needs a snapshot of the same shape: keep the
+// west-east extent and the zoom, set the north-south extent (Mercator) and the
+// editor viewport to the poster's aspect, as the editor does for that size.
+const mercY = lat => Math.log(Math.tan(Math.PI / 4 + lat * Math.PI / 360));
+const mercLat = v => (2 * Math.atan(Math.exp(v)) - Math.PI / 2) * 180 / Math.PI;
+function reshape(snapshot, widthCm, heightCm) {
+  const { west, east, north, south } = snapshot.bounds;
+  const height = (east - west) * Math.PI / 180 * heightCm / widthCm;
+  const mid = (mercY(north) + mercY(south)) / 2;
+  return {
+    ...snapshot, widthCm, heightCm,
+    bounds: { west, east, north: mercLat(mid + height / 2), south: mercLat(mid - height / 2) },
+    mapHeight: Math.round(snapshot.mapWidth * heightCm / widthCm),
+  };
+}
+
 export const CASES = [
   // Catalogue size, single pass: every live order takes this path.
   { name: 'sku-2436-new-york-b0', body: { snapshot: fixture('new-york'), sku: 'MVS-P-2436', maxHeight: 3600 } },
   { name: 'sku-2436-lisbon-b30', body: { snapshot: fixture('lisbon-rotated-30'), sku: 'MVS-P-2436', maxHeight: 3600 } },
   // 61 x 152 cm: two tiles (legacy size path), at bearing 0 and 30.
-  { name: 'tiled-61x152-new-york-b0', body: { snapshot: fixture('new-york'), widthCm: 61, heightCm: 152, maxHeight: 6000 } },
-  { name: 'tiled-61x152-lisbon-b30', body: { snapshot: fixture('lisbon-rotated-30'), widthCm: 61, heightCm: 152, maxHeight: 6000 } },
+  { name: 'tiled-61x152-new-york-b0', body: { snapshot: reshape(fixture('new-york'), 61, 152), widthCm: 61, heightCm: 152, maxHeight: 6000 } },
+  { name: 'tiled-61x152-lisbon-b30', body: { snapshot: reshape(fixture('lisbon-rotated-30'), 61, 152), widthCm: 61, heightCm: 152, maxHeight: 6000 } },
   // Icons, head only.
   { name: 'markers-sku-2436-lisbon-b30', headOnly: true, body: { snapshot: withMarkers(fixture('lisbon-rotated-30')), sku: 'MVS-P-2436', maxHeight: 3600 } },
   { name: 'markers-sku-2436-new-york-b0', headOnly: true, body: { snapshot: withMarkers(fixture('new-york')), sku: 'MVS-P-2436', maxHeight: 3600 } },

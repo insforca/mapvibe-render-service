@@ -1,4 +1,10 @@
-import { createCanvas, Image, type CanvasRenderingContext2D } from 'canvas';
+import type { CanvasRenderingContext2D } from 'canvas';
+// node-canvas is loaded on first use, never at import: its prebuilt binary
+// bundles an older libpng, and loading it before @maplibre/maplibre-gl-native
+// makes MapLibre abort at startup (libpng version mismatch). server.ts loads
+// MapLibre first; this module must not change that order.
+// eslint-disable-next-line @typescript-eslint/no-var-requires
+const nodeCanvas = (): typeof import('canvas') => require('canvas');
 import assets from './marker-assets.json';
 import { FALLBACK_INTERNAL_WIDTH_PX, type PrintCamera } from './print-parity.js';
 import { innerViewportPx, type ResolvedPrintWindow } from './print-window.js';
@@ -27,7 +33,7 @@ export interface MarkerCamera extends PrintCamera { center: [number, number]; be
 // invalid colours (which silently retain fillStyle), including valid transparent.
 function parseColor(value: unknown): string | undefined {
   if (typeof value !== 'string' || value.length > 128 || /currentcolor|inherit|initial|unset|var\(|url\(/i.test(value)) return;
-  const ctx = createCanvas(1, 1).getContext('2d');
+  const ctx = nodeCanvas().createCanvas(1, 1).getContext('2d');
   ctx.fillStyle = '#010203'; ctx.fillStyle = value;
   const first = ctx.fillStyle;
   ctx.fillStyle = '#040506'; ctx.fillStyle = value;
@@ -134,7 +140,7 @@ export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number,
         const svg = asset.svgMarkup.replace(/currentColor/g, marker.color)
           .replace(/\swidth="[^"]*"/, ` width="${Math.max(1, Math.ceil(size))}"`)
           .replace(/\sheight="[^"]*"/, ` height="${Math.max(1, Math.ceil(size))}"`);
-        const image = new Image(); image.src = Buffer.from(svg);
+        const image = new (nodeCanvas().Image)(); image.src = Buffer.from(svg);
         ctx.save();
         // Keep ink inside the inner edge of the circular border, including
         // antialiased SVG corners. The SVG retains its viewBox aspect ratio.
