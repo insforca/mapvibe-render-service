@@ -43,7 +43,7 @@ const snapshot = {
 const loadStyle = vi.fn();
 const viewport = vi.fn();
 type Draw = (err: Error | null, pixels?: Buffer) => void;
-const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, Buffer.alloc(width * height * 4)));
+const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, Buffer.alloc(width * height * 4, 255)));
 let server: Server;
 let time = Date.UTC(2030, 0, 1);
 
@@ -244,7 +244,7 @@ describe('POST /proof', () => {
   it('declines competing proofs while a render holds the slot', async () => {
     let finish!: () => void;
     const started = new Promise<void>(resolve => renderFrame.mockImplementationOnce((w, h, cb) => {
-      finish = () => cb(null, Buffer.alloc(w * h * 4));
+      finish = () => cb(null, Buffer.alloc(w * h * 4, 255));
       resolve();
     }));
     const first = post({ snapshot });

@@ -23,6 +23,7 @@
  */
 import express, { Request, Response } from 'express';
 import { timingSafeEqual, createHmac } from 'crypto';
+import { assertFramebufferDrawn } from './framebuffer-check.js';
 import { existsSync } from 'fs';
 import { join, basename } from 'path';
 import { put } from '@vercel/blob';
@@ -616,6 +617,7 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   if (rawRgba.length !== bufW * bufH * 4) {
     throw new Error(`[render] framebuffer is ${rawRgba.length} bytes, expected ${bufW}×${bufH} at ratio ${camera.pixelRatio}`);
   }
+  assertFramebufferDrawn(rawRgba, bufW, bufH, `ratio ${camera.pixelRatio}`);
   // Terraink draws the GL canvas into the export bitmap. When the output is
   // smaller than the internal map, ratio stays 1 and this scale-down keeps
   // stroke weight proportional. A 1px float remainder takes the same path.
