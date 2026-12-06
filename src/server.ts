@@ -22,6 +22,7 @@
  *   VERCEL_APP_ORIGIN        — Vercel app origin for sprite absolutization
  */
 import express, { Request, Response } from 'express';
+import { InvalidMarkersError, validateMarkers, type MarkerConfig, type MarkerCamera } from './markers.js';
 import { timingSafeEqual, createHmac } from 'crypto';
 import { assertFramebufferDrawn, EmptyFramebufferError } from './framebuffer-check.js';
 import { existsSync } from 'fs';
@@ -444,7 +445,7 @@ registerSystemFonts();
 // fullbleed is the editor bottom ease-in; applyFades decides that via fadeKind.
 
 // ── OverlayParams type ───────────────────────────────────────────────────────
-interface OverlayParams {
+interface OverlayParams extends MarkerConfig {
   displayCity:    string;
   displayCountry: string;
   fontFamily:     string;
@@ -513,6 +514,7 @@ interface MapBounds {
 
 async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   const { styleJson, center, zoom, bearing = 0, pitch = 0, overlay, bounds } = params;
+  if (overlay?.markers !== undefined) validateMarkers(overlay);
   const [lng, lat] = center;
 
   // Clamp output dimensions
@@ -639,7 +641,8 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   // 3. Fades + poster text
   if (overlay) {
     const fc = bgColor; // resolved via map.overlayBg → ui.bg → '#f5f5f0'
-    compositePosterOverlay(ctx, w, h, overlay, lat, lng, fc, 'default', params.printWindow);
+    const markerCamera: MarkerCamera = { ...camera, center, bearing };
+    compositePosterOverlay(ctx, w, h, overlay, lat, lng, fc, 'default', params.printWindow, markerCamera);
   }
 
   // Encode as sRGB RGB PNG — flattens alpha onto white, writes DPI, embeds the
@@ -749,7 +752,11 @@ async function renderTiledPng(
   if (overlay && params.printMode) {
     const theme = (overlay.theme ?? {}) as any;
     const [lng, lat] = params.center;
-    compositePosterOverlay(ctx, totalW, totalH, overlay, lat, lng, theme?.map?.fade ?? '#1B2A4A', 'fullbleed', params.printWindow);
+    const markerCamera: MarkerCamera | undefined = overlay.markers !== undefined && overlay.showMarkers !== false ? { ...resolvePrintCamera({
+      zoom: params.zoom, bounds, outputWidth: totalW, outputHeight: totalH,
+      mapWidth: params.mapWidth, mapHeight: params.mapHeight, maxZoom: MAX_ZOOM_RENDER,
+    }), center: params.center, bearing: params.bearing ?? 0 } : undefined;
+    compositePosterOverlay(ctx, totalW, totalH, overlay, lat, lng, theme?.map?.fade ?? '#1B2A4A', 'fullbleed', params.printWindow, markerCamera);
   }
 
   const finalRaw      = (ctx.getImageData(0, 0, totalW, totalH) as any).data;
@@ -761,7 +768,7 @@ async function renderTiledPng(
 }
 
 // ── MapvibeConfigSnapshot type ───────────────────────────────────────────────
-interface MapvibeConfigSnapshot {
+interface MapvibeConfigSnapshot extends MarkerConfig {
   styleJson:      unknown;
   center:         [number, number];
   zoom:           number;
@@ -869,6 +876,11 @@ function tileSourceHost(style: Record<string, unknown>): string {
   return 'none'; // For example, a background-only style.
 }
 
+function notifyInvalidMarkers(externalId: string, err: InvalidMarkersError): void {
+  // The alert transport accepts this new reason; its legacy type union lives outside CP-I1.
+  notifyFulfillFail(externalId, err.reason as Parameters<typeof notifyFulfillFail>[1], err.message);
+}
+
 class ProofInputError extends Error {}
 
 async function renderConfigToPng(
@@ -880,6 +892,7 @@ async function renderConfigToPng(
     proof?: boolean;
   },
 ): Promise<ConfigRenderResult<ConfigPng>> {
+  validateMarkers(cfg);
   // No usable style, or an explicit request for the retired OSM engine.
   // Fail before any pixels. Fulfilment owns alerting for rejected orders.
   const route = resolveFulfillRoute(cfg, RENDER_ENGINE, detailedRoads);
@@ -1019,6 +1032,7 @@ async function renderConfigToPng(
     dpi:       actualDpi,
     printWindow,
     overlay: {
+      markerSchema: cfg.markerSchema, showMarkers: cfg.showMarkers, markers: cfg.markers,
       displayCity:    cfg.displayCity    ?? '',
       displayCountry: cfg.displayCountry ?? '',
       fontFamily:     (cfg.fontFamily ?? '').trim(),
@@ -1040,7 +1054,7 @@ async function renderConfigToPng(
       pngBuffer = await renderPngInternal({ ...sharedParams, width, height });
     }
   } catch (err) {
-    if (err instanceof ProofInputError) throw err;
+    if (err instanceof ProofInputError || err instanceof InvalidMarkersError) throw err;
     if (!proof) console.error('[fulfill] Render error:', err);
     // A proof hides render errors (they can quote snapshot text), but an empty
     // framebuffer means the GL path is broken for orders too: log it, safely.
@@ -1152,6 +1166,7 @@ app.post('/proof', (req, res, next) => {
       res.status(400).json({ error: 'Invalid snapshot or proof options' });
       return;
     }
+    validateMarkers(req.body.snapshot);
     // Start only on an idle renderer. add() takes the slot synchronously, so
     // competing proofs cannot build a backlog in front of a paid order.
     if (renderQueue.pending || renderQueue.size) {
@@ -1196,7 +1211,8 @@ app.post('/proof', (req, res, next) => {
     }, { log: false }));
   } catch (err) {
     if (res.destroyed) return;
-    if (err instanceof ProofInputError) res.status(400).json({ error: err.message });
+    if (err instanceof InvalidMarkersError) res.status(400).json({ error: err.reason, detail: err.message });
+    else if (err instanceof ProofInputError) res.status(400).json({ error: err.message });
     else res.status(500).json({ error: 'Proof render failed' });
   }
 });
@@ -1277,6 +1293,10 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
     minorRoads,
   } = req.body;
 
+  try { validateMarkers(req.body); } catch (err) {
+    if (err instanceof InvalidMarkersError) { res.status(400).json({ error: err.reason, detail: err.message }); return; }
+    throw err;
+  }
   if (!center||zoom==null) { res.status(400).json({error:'Missing required fields: center, zoom'}); return; }
 
   // No Python fallback. engine=osm and a style with no layers both 400.
@@ -1303,7 +1323,8 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
   }
 
   const overlay: OverlayParams | undefined =
-    (displayCity || displayCountry || showPosterText !== false) ? {
+    (displayCity || displayCountry || showPosterText !== false || validateMarkers(req.body).length) ? {
+      markerSchema: req.body.markerSchema, showMarkers: req.body.showMarkers, markers: req.body.markers,
       displayCity:    displayCity    ?? '',
       displayCountry: displayCountry ?? '',
       fontFamily:     String(fontFamily ?? '').trim(),
@@ -1380,7 +1401,8 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
       // carry file paths, MapLibre/canvas/sharp internals. Full error stays
       // in the Railway log via console.error above; wire only carries the
       // generic phrase.
-      if (!res.headersSent) res.status(500).json({ error: 'Render failed', elapsed });
+      if (!res.headersSent && err instanceof InvalidMarkersError) res.status(400).json({ error: err.reason, detail: err.message });
+      else if (!res.headersSent) res.status(500).json({ error: 'Render failed', elapsed });
     } finally {
       res.off('close', onClientClose);
     }
@@ -1495,6 +1517,15 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     } else if (preloadedCfg.dimensionsArePrintArea === true && !dimensionsArePrintArea) {
       dimensionsArePrintArea = true;
       plan = await planFulfillment(planInput({ dimensionsArePrintArea: true, configDownloaded: true }));
+    }
+  }
+
+  if (preloadedCfg) {
+    try { validateMarkers(preloadedCfg); } catch (err) {
+      if (!(err instanceof InvalidMarkersError)) throw err;
+      notifyInvalidMarkers(externalId, err);
+      res.status(422).json({ error: err.reason, detail: err.message });
+      return;
     }
   }
 
@@ -1697,7 +1728,10 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     if (PRINTFUL_STORE_ID) pfHeaders['X-PF-Store-Id'] = PRINTFUL_STORE_ID;
 
     await fulfillPrintful(externalId, recipient, orderedVariantId, quantity, label, finalPngUrl!, autoConfirm, pfHeaders, gift);
-  })();
+  })().catch(err => {
+    if (err instanceof InvalidMarkersError) { notifyInvalidMarkers(externalId, err); return; }
+    throw err;
+  });
 });
 
 
