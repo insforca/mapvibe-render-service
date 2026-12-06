@@ -26,6 +26,7 @@ import { Resend }       from 'resend';
 export type FulfillFailReason =
   | 'dispatch-held'          // vendor dispatch paused; requires an upstream/manual re-trigger
   | 'config-render'
+  | 'invalid-markers'
   | 'missing-gelato-uid'
   | 'gelato-api'
   | 'gelato-uncaught'

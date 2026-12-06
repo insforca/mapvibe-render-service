@@ -1,6 +1,6 @@
 import { createCanvas, Image, type CanvasRenderingContext2D } from 'canvas';
 import assets from './marker-assets.json';
-import type { PrintCamera } from './print-parity.js';
+import { FALLBACK_INTERNAL_WIDTH_PX, type PrintCamera } from './print-parity.js';
 import { innerViewportPx, type ResolvedPrintWindow } from './print-window.js';
 
 export class InvalidMarkersError extends Error {
@@ -20,8 +20,8 @@ export interface Marker {
   tier: 'primary';
 }
 
-export interface MarkerConfig { markerSchema?: unknown; showMarkers?: unknown; markers?: unknown }
-export interface MarkerCamera extends PrintCamera { center: [number, number]; bearing: number }
+export interface MarkerConfig { markerSchema?: unknown; showMarkers?: unknown; markers?: unknown; pitch?: unknown }
+export interface MarkerCamera extends PrintCamera { center: [number, number]; bearing: number; pitch?: number }
 
 // Canvas uses the same CSS colour parser as the rasterizer. Two sentinels detect
 // invalid colours (which silently retain fillStyle), including valid transparent.
@@ -34,16 +34,24 @@ function parseColor(value: unknown): string | undefined {
   if (first === ctx.fillStyle) return String(first);
 }
 
-/** Absence and explicit hiding are deliberately checked before schema validation. */
+/** Fail closed on unknown marker shapes, including explicitly hidden future schemas. */
 export function validateMarkers(config: MarkerConfig): Marker[] {
-  if (config.markers === undefined || config.showMarkers === false) return [];
-  if (config.markerSchema !== assets.markerSchema) throw new InvalidMarkersError('Unsupported markerSchema; expected 1');
+  if (config.markerSchema !== undefined && config.markerSchema !== assets.markerSchema) throw new InvalidMarkersError('Unsupported markerSchema; expected 1');
   if (config.showMarkers !== undefined && typeof config.showMarkers !== 'boolean') throw new InvalidMarkersError('showMarkers must be boolean');
+  if (Object.keys(config).some(key => /marker|^pins$/i.test(key) && !['markerSchema', 'showMarkers', 'markers'].includes(key))) {
+    throw new InvalidMarkersError('Unknown marker field');
+  }
+  if (config.markers === undefined) {
+    if (config.markerSchema !== undefined || config.showMarkers === true) throw new InvalidMarkersError('markers must be an array of at most 10 items');
+    return [];
+  }
+  if (config.markerSchema !== assets.markerSchema) throw new InvalidMarkersError('Unsupported markerSchema; expected 1');
   if (!Array.isArray(config.markers) || config.markers.length > 10) throw new InvalidMarkersError('markers must be an array of at most 10 items');
-  return config.markers.map((value: unknown, i: number) => {
+  const markers = config.markers.map((value: unknown, i: number) => {
     const fail = (field: string): never => { throw new InvalidMarkersError(`Invalid markers[${i}].${field}`); };
     if (!value || typeof value !== 'object' || Array.isArray(value)) fail('item');
     const m = value as Record<string, unknown>;
+    if (Object.keys(m).some(key => !['id', 'lat', 'lon', 'worldCopy', 'iconId', 'color', 'sizeFraction', 'tier'].includes(key))) fail('unknown-field');
     if (typeof m.id !== 'string' || !m.id.trim()) fail('id');
     if (typeof m.iconId !== 'string' || !Object.prototype.hasOwnProperty.call(assets.icons, m.iconId)) fail('iconId');
     if (typeof m.lat !== 'number' || !Number.isFinite(m.lat)) fail('lat');
@@ -55,6 +63,9 @@ export function validateMarkers(config: MarkerConfig): Marker[] {
     if (!color) fail('color');
     return { ...m, color } as unknown as Marker;
   });
+  if (config.showMarkers === false) return [];
+  if (markers.length && config.pitch !== undefined && config.pitch !== 0) throw new InvalidMarkersError('pitch');
+  return markers;
 }
 
 function world(lat: number, lon: number, size: number) {
@@ -83,16 +94,18 @@ export function projectMarker(marker: Pick<Marker, 'lat' | 'lon' | 'worldCopy'>,
 export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number, markers: readonly Marker[],
   camera: MarkerCamera, printWindow?: ResolvedPrintWindow): void {
   if (!markers.length) return;
+  if (camera.pitch !== undefined && camera.pitch !== 0) throw new InvalidMarkersError('pitch');
   const face = printWindow?.hasWrap ? innerViewportPx(W, H, printWindow.visibleFractionW, printWindow.visibleFractionH) : { w: W, h: H };
   // MarkerOverlay divides the internal map by MAP_OVERZOOM_SCALE (5.5).
   // Primary border/shadow CSS pixels scale from that displayed map to print.
-  const cssScale = W / camera.cssWidth * 5.5;
+  const cssScale = W / (camera.source === 'output-pixels' ? FALLBACK_INTERNAL_WIDTH_PX : camera.cssWidth) * 5.5;
   ctx.save();
   try {
     ctx.beginPath(); ctx.rect((W - face.w) / 2, (H - face.h) / 2, face.w, face.h); ctx.clip();
     for (const marker of markers) {
       const { x, y } = projectMarker(marker, W, H, camera);
       const size = marker.sizeFraction * face.w;
+      const borderWidth = Math.min(2 * cssScale, size / 4);
       // Avoid allocating SVGs for copies entirely outside the visible face.
       const reach = size * .9 + cssScale * 16;
       if (x + reach < (W - face.w) / 2 || x - reach > (W + face.w) / 2 || y + reach < (H - face.h) / 2 || y - reach > (H + face.h) / 2) continue;
@@ -102,12 +115,19 @@ export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number,
         // Primary isolation disc (haloScale 1.8, haloOpacity .7).
         ctx.fillStyle = 'rgba(255,255,255,0.7)';
         ctx.beginPath(); ctx.arc(x, y, size * .9, 0, Math.PI * 2); ctx.fill();
-        // Primary box shadow and 1px spread; border is inside the size box.
+        // CSS outer box shadows use the opaque border-box silhouette, regardless
+        // of the border/icon alpha. Clip the result outside that silhouette so
+        // transparent icons do not expose an inward shadow from a hollow ring.
+        ctx.save();
+        ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.arc(x, y, size / 2, 0, Math.PI * 2); ctx.clip('evenodd');
         ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 8 * cssScale;
         ctx.shadowOffsetY = 2 * cssScale;
-        ctx.strokeStyle = 'rgba(0,0,0,0.08)'; ctx.lineWidth = cssScale;
-        ctx.beginPath(); ctx.arc(x, y, size / 2 + cssScale / 2, 0, Math.PI * 2); ctx.stroke();
+        ctx.fillStyle = '#000000';
+        ctx.beginPath(); ctx.arc(x, y, size / 2, 0, Math.PI * 2); ctx.fill();
         ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
+        ctx.fillStyle = 'rgba(0,0,0,0.08)';
+        ctx.beginPath(); ctx.arc(x, y, size / 2 + cssScale, 0, Math.PI * 2); ctx.fill();
+        ctx.restore();
         const asset = assets.icons[marker.iconId];
         // These are trusted, generated SVGs only. Rasterize at print resolution,
         // preserving the SVG's viewBox aspect ratio, as the browser does.
@@ -115,9 +135,14 @@ export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number,
           .replace(/\swidth="[^"]*"/, ` width="${Math.max(1, Math.ceil(size))}"`)
           .replace(/\sheight="[^"]*"/, ` height="${Math.max(1, Math.ceil(size))}"`);
         const image = new Image(); image.src = Buffer.from(svg);
+        ctx.save();
+        // Keep ink inside the inner edge of the circular border, including
+        // antialiased SVG corners. The SVG retains its viewBox aspect ratio.
+        ctx.beginPath(); ctx.arc(x, y, size / 2 - borderWidth, 0, Math.PI * 2); ctx.clip();
         ctx.drawImage(image, x - size / 2, y - size / 2, size, size);
+        ctx.restore();
         // Paint the border last so filled icons cannot cover their primary outline.
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineWidth = Math.min(2 * cssScale, size / 4);
+        ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineWidth = borderWidth;
         ctx.beginPath(); ctx.arc(x, y, size / 2 - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
       } finally { ctx.restore(); }
     }

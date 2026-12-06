@@ -50,6 +50,8 @@ import {
   cameraExceedsGlLimits,
   preparePrintStyle,
   resolvePrintCamera,
+  stillExtent,
+  type PrintCamera,
 } from './print-parity.js';
 import {
   notifyFulfillFail,
@@ -494,6 +496,8 @@ interface RenderParams {
    */
   mapWidth?: number;
   mapHeight?: number;
+  /** Internal only: a strip translated from the already-resolved sheet camera. */
+  tileCamera?: PrintCamera;
 }
 
 
@@ -514,7 +518,7 @@ interface MapBounds {
 
 async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   const { styleJson, center, zoom, bearing = 0, pitch = 0, overlay, bounds } = params;
-  if (overlay?.markers !== undefined) validateMarkers(overlay);
+  if (overlay) validateMarkers({ ...overlay, pitch });
   const [lng, lat] = center;
 
   // Clamp output dimensions
@@ -528,7 +532,7 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   // opacity stops stay where the customer saw them. pixelRatio grows the
   // framebuffer to the print size. RENDER_DEVICE_SCALE is not applied: it
   // used to stand in for this ratio and would scale strokes a second time.
-  const camera = resolvePrintCamera({
+  const camera = params.tileCamera ?? resolvePrintCamera({
     zoom,
     bounds,
     outputWidth: w,
@@ -641,7 +645,7 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
   // 3. Fades + poster text
   if (overlay) {
     const fc = bgColor; // resolved via map.overlayBg → ui.bg → '#f5f5f0'
-    const markerCamera: MarkerCamera = { ...camera, center, bearing };
+    const markerCamera: MarkerCamera = { ...camera, center, bearing, pitch };
     compositePosterOverlay(ctx, w, h, overlay, lat, lng, fc, 'default', params.printWindow, markerCamera);
   }
 
@@ -696,34 +700,38 @@ async function renderTiledPng(
     throw new Error('[tiled] bounds required for tiled rendering');
   }
   const { overlay, bounds } = params;
+  if (overlay) validateMarkers({ ...overlay, pitch: params.pitch });
   const totalStart = Date.now();
 
-  const totalMercTop    = mercLatToY(bounds.north);
-  const totalMercBottom = mercLatToY(bounds.south);
+  // Resolve once. Tile centres are translations in the rotated sheet viewport,
+  // not latitude bands of the axis-aligned geographic bounds.
+  const sheetCamera = resolvePrintCamera({ zoom: params.zoom, bounds,
+    outputWidth: totalW, outputHeight: totalH,
+    mapWidth: params.mapWidth, mapHeight: params.mapHeight, maxZoom: MAX_ZOOM_RENDER });
+  const angle = -(params.bearing ?? 0) * Math.PI / 180;
+  const worldSize = 512 * 2 ** sheetCamera.zoom;
   const tileBaseH = Math.ceil(totalH / numTiles);
 
   const rawTileBuffers: Array<{ buf: Buffer; top: number }> = [];
   for (let i = 0; i < numTiles; i++) {
     const tileTop   = i * tileBaseH;
     const thisTileH = Math.min(tileBaseH, totalH - tileTop);
-    const fracTop    = tileTop    / totalH;
-    const fracBottom = (tileTop + thisTileH) / totalH;
-    const tileMercTop    = totalMercTop + (totalMercBottom - totalMercTop) * fracTop;
-    const tileMercBottom = totalMercTop + (totalMercBottom - totalMercTop) * fracBottom;
-    const tileNorth      = mercYToLat(tileMercTop);
-    const tileSouth      = mercYToLat(tileMercBottom);
+    const offsetY = (tileTop + thisTileH / 2 - totalH / 2) * sheetCamera.bufferHeight / (totalH * sheetCamera.pixelRatio);
+    const dx = Math.sin(angle) * offsetY;
+    const dy = Math.cos(angle) * offsetY;
+    const cssHeight = Math.max(1, Math.round(sheetCamera.cssHeight * thisTileH / totalH));
+    const tileCamera: PrintCamera = { ...sheetCamera, cssHeight,
+      bufferHeight: stillExtent(cssHeight, sheetCamera.pixelRatio), outputHeight: thisTileH };
 
     if (!params.proof) console.log(`[tiled] tile ${i + 1}/${numTiles}: ${totalW}×${thisTileH}px (y ${tileTop}–${tileTop + thisTileH})`);
-    // Same editor zoom as the sheet. The tile's own centre keeps the slice
-    // on its geographic band; the sheet centre would repeat the middle band.
-    const tileCenterLng = (bounds.west + bounds.east) / 2;
-    const tileCenterLat = mercYToLat((tileMercTop + tileMercBottom) / 2);
+    const tileCenterLng = params.center[0] + dx / worldSize * 360;
+    const tileCenterLat = mercYToLat(mercLatToY(params.center[1]) - dy / worldSize * 2 * Math.PI);
     const tileBuf = await renderPngInternal({
       ...params,
       center:  [tileCenterLng, tileCenterLat],
       width:   totalW,
       height:  thisTileH,
-      bounds:  { west: bounds.west, east: bounds.east, north: tileNorth, south: tileSouth },
+      tileCamera,
       overlay: undefined,
       dpi:     undefined,
       // The slice is the whole tile. A sheet-level wrap must not be applied
@@ -752,10 +760,7 @@ async function renderTiledPng(
   if (overlay && params.printMode) {
     const theme = (overlay.theme ?? {}) as any;
     const [lng, lat] = params.center;
-    const markerCamera: MarkerCamera | undefined = overlay.markers !== undefined && overlay.showMarkers !== false ? { ...resolvePrintCamera({
-      zoom: params.zoom, bounds, outputWidth: totalW, outputHeight: totalH,
-      mapWidth: params.mapWidth, mapHeight: params.mapHeight, maxZoom: MAX_ZOOM_RENDER,
-    }), center: params.center, bearing: params.bearing ?? 0 } : undefined;
+    const markerCamera: MarkerCamera = { ...sheetCamera, center: params.center, bearing: params.bearing ?? 0, pitch: params.pitch ?? 0 };
     compositePosterOverlay(ctx, totalW, totalH, overlay, lat, lng, theme?.map?.fade ?? '#1B2A4A', 'fullbleed', params.printWindow, markerCamera);
   }
 
@@ -877,8 +882,7 @@ function tileSourceHost(style: Record<string, unknown>): string {
 }
 
 function notifyInvalidMarkers(externalId: string, err: InvalidMarkersError): void {
-  // The alert transport accepts this new reason; its legacy type union lives outside CP-I1.
-  notifyFulfillFail(externalId, err.reason as Parameters<typeof notifyFulfillFail>[1], err.message);
+  notifyFulfillFail(externalId, err.reason, err.message);
 }
 
 class ProofInputError extends Error {}
@@ -1515,9 +1519,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     preloadedCfg = await downloadConfigSnapshot(configUrl);
     if (!preloadedCfg) {
       // Without the snapshot we cannot know whether the supplied PNG needs icons.
-      notifyFulfillFail(externalId, 'config-render', 'Config snapshot could not be loaded');
-      res.status(422).json({ error: 'Config snapshot could not be loaded' });
-      return;
+      plan = await planFulfillment(planInput({ dimensionsArePrintArea, configDownloaded: false }));
     }
   }
 
@@ -1542,7 +1544,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   }
   if (plan.kind === 'reject') {
     console.error(`[fulfill] [SKU-MISMATCH-ALERT] ${plan.reason} sku=${plan.sku ?? 'none'} ${plan.message}`);
-    notifyFulfillFail(externalId, plan.reason, plan.message);
+    if (!plan.dryRun) notifyFulfillFail(externalId, plan.reason, plan.message);
     res.status(plan.httpStatus).json({ error: plan.message, sku: plan.sku, ...(plan.dryRun ? { dryRun: true } : {}) });
     return;
   }

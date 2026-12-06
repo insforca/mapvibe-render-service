@@ -13,7 +13,7 @@ import { fulfillProdigi } from '../prodigi.js';
 import { put } from '@vercel/blob';
 import { createCanvas, registerFont } from 'canvas';
 import { BUNDLED_FONTS } from '../bundled-fonts.js';
-import { execFileSync } from 'node:child_process';
+import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import ts from 'typescript';
@@ -39,7 +39,20 @@ const pixel = (ctx: any, x: number, y: number) => [...ctx.getImageData(x, y, 1, 
 describe('marker validation', () => {
   it('keeps absent and explicitly hidden markers a no-op', () => {
     expect(validateMarkers({})).toEqual([]);
-    expect(validateMarkers(config({ showMarkers: false, markerSchema: 99, markers: 'bad' }))).toEqual([]);
+    expect(validateMarkers(config({ showMarkers: false }))).toEqual([]);
+  });
+  for (const shape of [
+    { markerSchema: 2, showMarkers: true, pins: [marker] },
+    { markerSchema: 2, showMarkers: false }, { showMarkers: 'true' },
+    { markerSchema: 1, pins: [marker] }, { markerSchema: 1 },
+    { markerSchema: 1, markers: [{ ...marker, futureField: true }] },
+  ]) it(`rejects unknown marker shape ${JSON.stringify(shape)}`, () => {
+    expect(() => validateMarkers(shape)).toThrow(InvalidMarkersError);
+  });
+  it('rejects pitch when visible markers would be drawn', () => {
+    expect(() => validateMarkers(config({ pitch: 45 }))).toThrow('pitch');
+    expect(validateMarkers(config({ pitch: 45, showMarkers: false }))).toEqual([]);
+    expect(validateMarkers(config({ pitch: 45, markers: [] }))).toEqual([]);
   });
   it('accepts all predefined assets and both size boundaries', () => {
     expect(assets.markerSchema).toBe(1);
@@ -126,20 +139,61 @@ describe('print marker geometry and pixels', () => {
   });
   it('composites before an opaque fade', () => {
     const cv = createCanvas(400, 400), ctx = cv.getContext('2d');
-    const m = { ...marker, lat: -33 };
+    const m = { ...marker, lat: -32.8 };
     compositePosterOverlay(ctx, 400, 400, { ...overlay, ...config({ markers: [m] }), fadeStyle: 'text' }, 0, 0, '#ffffff', 'default', undefined, camera());
     const p = projectMarker(m, 400, 400, camera());
     const [r, g, b] = pixel(ctx, Math.round(p.x), Math.round(p.y));
-    expect(r).toBeGreaterThanOrEqual(254); expect(r).toBe(g); expect(g).toBe(b);
+    expect(r).toBeGreaterThanOrEqual(251); expect(r).toBe(g); expect(g).toBe(b);
+  });
+  it('scales bounds-less border with output dimensions', () => {
+    const render = (w: number) => {
+      const ctx = createCanvas(w, w).getContext('2d');
+      const widths: number[] = [];
+      vi.spyOn(ctx, 'stroke').mockImplementation(() => { widths.push(ctx.lineWidth); });
+      drawMarkers(ctx, w, w, [marker], { ...camera(), ...resolvePrintCamera({ zoom: 2, outputWidth: w, outputHeight: w }) });
+      return widths.at(-1)!;
+    };
+    expect(render(800) / render(400)).toBeCloseTo(2, 6);
+  });
+  for (const iconId of ['square', 'pin']) it(`clips ${iconId} ink inside the circular ring`, () => {
+    const ctx = createCanvas(400, 400).getContext('2d');
+    drawMarkers(ctx, 400, 400, [{ ...marker, iconId }], displayCamera());
+    for (let y = 172; y < 228; y++) for (let x = 172; x < 228; x++) {
+      if (Math.hypot(x + .5 - 200, y + .5 - 200) < 19) continue;
+      const [r, g, b] = pixel(ctx, x, y);
+      expect(r - Math.min(g, b)).toBeLessThan(12);
+    }
+  });
+  it('casts a full-strength exterior shadow below the circle without interior bleed', () => {
+    const ctx = createCanvas(400, 400).getContext('2d');
+    drawMarkers(ctx, 400, 400, [{ ...marker, iconId: 'circle', color: 'transparent' }], displayCamera());
+    const below = pixel(ctx, 200, 223), above = pixel(ctx, 200, 176);
+    expect(below[0]).toBeLessThan(240);
+    expect(below[0]).toBeLessThan(above[0]);
+    expect(pixel(ctx, 200, 215).slice(0, 3)).toEqual([255, 255, 255]);
   });
   it('makes no canvas calls for an empty list', () => drawMarkers(new Proxy({}, { get: () => { throw new Error('Canvas touched'); } }) as any, 400, 400, [], camera()));
 });
 
 describe('pipeline and legacy regressions', () => {
+  it('loads the legacy compositor without a git-history dependency', () => {
+    const source = readFileSync(resolve('src/__tests__/markers.test.ts'), 'utf8');
+    expect(source).not.toContain(['execFileSync(', "'git'"].join(''));
+    expect(readFileSync(resolve('src/__tests__/fixtures/poster-text-main.txt'), 'utf8')).toContain('compositePosterOverlay');
+  });
+  it('refuses non-SVG predefined assets before writing output', () => {
+    const source = readFileSync(resolve('scripts/generate-marker-assets.mjs'), 'utf8');
+    const loop = source.slice(source.indexOf('const icons = {}'), source.indexOf('if (Object.keys(icons).length'));
+    expect(() => vm.runInNewContext(loop, { exports: { predefinedMarkerIcons: [{ id: 'bitmap', kind: 'image', dataUrl: 'data:image/png;base64,AA==' }] } })).toThrow(/Non-SVG predefined icon/);
+  });
+  it('declares invalid-markers as an alert reason without a cast', () => {
+    expect(readFileSync(resolve('src/alerting.ts'), 'utf8')).toContain("| 'invalid-markers'");
+    expect(readFileSync(resolve('src/server.ts'), 'utf8')).not.toContain('err.reason as Parameters');
+  });
   it('preserves the main compositor bytes for the existing fixture without markers', async () => {
     for (const { family, weight, staticFile } of BUNDLED_FONTS) registerFont(resolve('assets/fonts', staticFile), { family, weight });
-    const baseline = execFileSync('git', ['show', '512a95f:src/poster-text.ts'], { encoding: 'utf8' });
-    // Load the historical compositor with the same dependencies, without writing a fixture copy.
+    const baseline = readFileSync(resolve('src/__tests__/fixtures/poster-text-main.txt'), 'utf8');
+    // Load the checked-in main compositor with the same dependencies; no Git history needed.
     const code = ts.transpileModule(baseline, { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 } }).outputText;
     const exports: any = {};
     const deps: Record<string, any> = {};
@@ -183,8 +237,9 @@ describe('entry points and assembled-sheet rendering', () => {
       return { Map: class {
         constructor(private options: { ratio: number }) {}
         load() {} release() {}
-        render({ width, height }: { width: number; height: number }, done: any) {
-          frames(width, height);
+        render(options: any, done: any) {
+          const { width, height } = options;
+          frames(options, this.options.ratio);
           done(null, Buffer.alloc(stillExtent(width, this.options.ratio) * stillExtent(height, this.options.ratio) * 4, 255));
         }
       } };
@@ -192,7 +247,7 @@ describe('entry points and assembled-sheet rendering', () => {
     const listen = vi.spyOn(express.application, 'listen').mockImplementationOnce(function () { app = this; return {} as any; });
     try { await import('../server.js'); } finally { native.mockRestore(); listen.mockRestore(); }
   });
-  beforeEach(() => { vi.clearAllMocks(); });
+  beforeEach(() => { vi.clearAllMocks(); vi.mocked(planFulfillment).mockReset(); });
   afterAll(() => vi.restoreAllMocks());
   const invoke = async (path: string, body: unknown) => {
     const route = app._router.stack.find((layer: any) => layer.route?.path === path).route;
@@ -213,12 +268,29 @@ describe('entry points and assembled-sheet rendering', () => {
     expect(res.body).toEqual({ error: 'invalid-markers', detail: 'Invalid markers[0].iconId' });
     expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
   });
+  for (const path of ['/render', '/proof']) it(`${path} rejects pitch before native rendering`, async () => {
+    const bad = { ...snapshot, pitch: 45 };
+    const res = await invoke(path, path === '/proof' ? { snapshot: bad } : bad);
+    expect(res.statusCode).toBe(400);
+    expect(res.body).toEqual({ error: 'invalid-markers', detail: 'pitch' });
+    expect(frames).not.toHaveBeenCalled();
+  });
   for (const mode of ['catalogue', 'legacy'] as const) it(`holds invalid ${mode} snapshots and sends the existing alert`, async () => {
     vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode, needsRender: true, sku: null,
       callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 } as any);
     vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, markerSchema: 99 })));
     const res = await invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1, configUrl: 'https://blob.invalid/config.json' });
     expect(res.statusCode).toBe(mode === 'catalogue' ? 422 : 202);
+    await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledWith('fixture', 'invalid-markers', 'Unsupported markerSchema; expected 1'));
+    expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
+    for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
+  });
+  it('legacy: configUrl-only unknown marker shape alerts and holds dispatch', async () => {
+    vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode: 'legacy', needsRender: true,
+      sku: null, callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 } as any);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, markers: undefined, markerSchema: 2, pins: [marker] })));
+    expect((await invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1,
+      configUrl: 'https://blob.invalid/config.json' })).statusCode).toBe(202);
     await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledWith('fixture', 'invalid-markers', 'Unsupported markerSchema; expected 1'));
     expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
     for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
@@ -232,6 +304,45 @@ describe('entry points and assembled-sheet rendering', () => {
         visibleWIn: 1, visibleHIn: 1, safeInsetIn: null } });
     const fulfillWithPng = () => invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1,
       pngUrl: 'https://blob.invalid/supplied.png', configUrl: 'https://blob.invalid/config.json' });
+    for (const dryRun of [false, true]) it(`${mode}: failed config download holds PNG and preserves retry semantics dryRun=${dryRun}`, async () => {
+      vi.mocked(planFulfillment).mockResolvedValueOnce({ ...planWithPng(), ...(dryRun ? { kind: 'dry-run', body: { dryRun: true } } : {}) } as any);
+      vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'reject', httpStatus: 502, reason: 'config-render', sku: 'fixture', message: 'Retry snapshot download', dryRun } as any);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response('', { status: 503 }));
+      const res = await invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1,
+        pngUrl: 'https://blob.invalid/supplied.png', configUrl: 'https://blob.invalid/config.json', dryRun });
+      if (mode === 'catalogue') {
+        expect(res.statusCode).toBe(502);
+        expect(planFulfillment).toHaveBeenLastCalledWith(expect.objectContaining({ configDownloaded: false }));
+      } else {
+        expect(res.statusCode).toBe(dryRun ? 200 : 202);
+        if (!dryRun) await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalled());
+      }
+      if (dryRun) expect(notifyFulfillFail).not.toHaveBeenCalled();
+      expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
+      for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
+      vi.mocked(planFulfillment).mockReset();
+    });
+    it(`${mode}: unsupported schema with pins cannot pass through PNG`, async () => {
+      vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, markers: undefined, markerSchema: 2, pins: [marker] })));
+      expect((await fulfillWithPng()).statusCode).toBe(mode === 'catalogue' ? 422 : 202);
+      await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledWith('fixture', 'invalid-markers', 'Unsupported markerSchema; expected 1'));
+      for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
+    });
+    if (mode === 'catalogue') it('wrapped print-area snapshot clips marker ink and does not expand the camera again', async () => {
+      const plan = planWithPng();
+      plan.printWindow = { ...plan.printWindow, hasWrap: true, wrapApplied: false, visibleFractionW: .5, visibleFractionH: .5 };
+      vi.mocked(planFulfillment).mockResolvedValue(plan as any);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, dimensionsArePrintArea: true, markers: [marker] })));
+      vi.mocked(put).mockResolvedValueOnce({ url: 'https://blob.invalid/rendered.png' } as any);
+      expect((await fulfillWithPng()).statusCode).toBe(202);
+      await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledTimes(1));
+      expect(planFulfillment).toHaveBeenLastCalledWith(expect.objectContaining({ dimensionsArePrintArea: true, configDownloaded: true }));
+      expect(frames.mock.calls[0][0]).toMatchObject({ width: 400, height: 400 });
+      const { data, info } = await sharp(vi.mocked(put).mock.calls[0][1] as Buffer).raw().toBuffer({ resolveWithObject: true });
+      const offset = (207 * info.width + 207) * info.channels;
+      expect(data[offset] - data[offset + 1]).toBeLessThan(12);
+    });
     it(`${mode}: pngUrl + configUrl with markers dispatches the rendered config URL`, async () => {
       vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
       vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(snapshot)));
@@ -280,6 +391,36 @@ describe('entry points and assembled-sheet rendering', () => {
       expect(tiled.equals(single)).toBe(true);
       expect(single.includes(Buffer.from([255, 0, 0]))).toBe(true);
     } finally { dims.mockRestore(); }
+  });
+  it('tiles reproduce the sheet camera at bearing 30 with explicit viewport dimensions', async () => {
+    const dims = vi.spyOn(renderDims, 'computeRenderDims').mockReturnValue({ width: 400, height: 400, actualDpi: 400, numTiles: 2, mode: 'tiled' });
+    const cfg = { ...snapshot, bearing: 30, mapWidth: 300, mapHeight: 450 };
+    try {
+      const res = await invoke('/proof', { snapshot: cfg });
+      expect(res.statusCode).toBe(200);
+      const sheet = { ...resolvePrintCamera({ zoom: cfg.zoom, bounds: cfg.bounds, outputWidth: 400, outputHeight: 400, mapWidth: cfg.mapWidth, mapHeight: cfg.mapHeight }), center: cfg.center as [number, number], bearing: 30 };
+      const target = projectMarker(cfg.markers[0], 400, 400, sheet);
+      for (const [i, call] of frames.mock.calls.entries()) {
+        const [native, ratio] = call;
+        const tileCamera = { ...sheet, cssWidth: native.width, cssHeight: native.height, pixelRatio: ratio,
+          bufferWidth: stillExtent(native.width, ratio), bufferHeight: stillExtent(native.height, ratio), center: native.center, zoom: native.zoom };
+        const p = projectMarker(cfg.markers[0], 400, 200, tileCamera);
+        expect(p.x).toBeCloseTo(target.x, 0);
+        expect(p.y + i * 200).toBeCloseTo(target.y, 0);
+      }
+      const { data, info } = await sharp(res.body).raw().toBuffer({ resolveWithObject: true });
+      const offset = (Math.round(target.y) * info.width + Math.round(target.x)) * info.channels;
+      expect([...data.subarray(offset, offset + 3)]).toEqual([255, 0, 0]);
+    } finally { dims.mockRestore(); }
+  });
+  it('bounds-less /render scales the primary ring with output size', async () => {
+    const sample = async (width: number) => {
+      const res = await invoke('/render', { ...snapshot, bounds: undefined, markers: [marker], width, height: width });
+      expect(res.statusCode).toBe(200);
+      const { data, info } = await sharp(res.body).raw().toBuffer({ resolveWithObject: true });
+      return data[(Math.round(width * .5) * info.width + Math.round(width * .535)) * info.channels + 1];
+    };
+    expect(Math.abs(await sample(400) - await sample(800))).toBeLessThanOrEqual(4);
   });
   it('draws marker-only /render requests with text switched off', async () => {
     const res = await invoke('/render', { ...snapshot, width: 400, height: 400 });

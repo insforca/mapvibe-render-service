@@ -27,9 +27,7 @@ const icons = {};
 for (const icon of exports.predefinedMarkerIcons) {
   if (Object.hasOwn(icons, icon.id)) throw new Error('Duplicate predefined icon');
   if (icon.kind === 'svg' && icon.svgMarkup) icons[icon.id] = { kind: 'svg', svgMarkup: icon.svgMarkup };
-  else if (icon.kind === 'image' && /^data:image\//.test(icon.dataUrl)) {
-    icons[icon.id] = { kind: 'image', dataUrl: icon.dataUrl, tintWithMarkerColor: icon.tintWithMarkerColor === true };
-  } else throw new Error(`Unsupported asset: ${icon.id}`);
+  else throw new Error(`Non-SVG predefined icon is unsupported: ${icon.id}`);
 }
 if (Object.keys(icons).length !== 18) throw new Error('Expected exactly 18 predefined icons; review the schema before changing this count');
 const output = resolve(dirname(fileURLToPath(import.meta.url)), '../src/marker-assets.json');

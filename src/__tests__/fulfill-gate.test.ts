@@ -268,6 +268,10 @@ describe('fulfill gate — loud failure', () => {
     expect(result.httpStatus).toBe(502);
     expect(result.reason).toBe('config-render');
   });
+  it('returns retryable 502 even with a PNG when the supplied snapshot download failed', () => {
+    const result = gate({ sku: 'MVS-P-1824', hasPngUrl: true, configDownloaded: false });
+    expect(result).toMatchObject({ ok: false, httpStatus: 502, reason: 'config-render' });
+  });
 
   it('does not call fetch (no vendor order endpoint)', () => {
     const fetchSpy = vi.fn(() => {
