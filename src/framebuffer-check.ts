@@ -33,10 +33,18 @@ export function framebufferStats(rgba: Buffer, width: number, height: number): F
   return { samples, drawn };
 }
 
+/** Thrown for an empty framebuffer. Its message holds only counts and sizes, never snapshot text. */
+export class EmptyFramebufferError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EmptyFramebufferError';
+  }
+}
+
 /** Throws when the framebuffer is empty, so the caller's failure path (alert, hold) runs. */
 export function assertFramebufferDrawn(rgba: Buffer, width: number, height: number, label: string): void {
   const { samples, drawn } = framebufferStats(rgba, width, height);
   if (samples === 0 || drawn / samples < MIN_DRAWN_FRACTION) {
-    throw new Error(`[render] empty framebuffer (${label}): ${drawn}/${samples} sampled pixels drawn at ${width}x${height}`);
+    throw new EmptyFramebufferError(`[render] empty framebuffer (${label}): ${drawn}/${samples} sampled pixels drawn at ${width}x${height}`);
   }
 }

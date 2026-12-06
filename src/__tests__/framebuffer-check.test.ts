@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { assertFramebufferDrawn, framebufferStats, MIN_DRAWN_FRACTION } from '../framebuffer-check.js';
+import { assertFramebufferDrawn, EmptyFramebufferError, framebufferStats, MIN_DRAWN_FRACTION } from '../framebuffer-check.js';
 
 const W = 600;
 const H = 800;
@@ -9,6 +9,7 @@ describe('empty framebuffer guard', () => {
   it('refuses an all-transparent buffer of the right length (the 2026-12-06 Windows GL failure)', () => {
     const empty = Buffer.alloc(W * H * 4, 0);
     expect(() => assertFramebufferDrawn(empty, W, H, 'ratio 12')).toThrow(/empty framebuffer \(ratio 12\): 0\//);
+    expect(() => assertFramebufferDrawn(empty, W, H, 'x')).toThrow(EmptyFramebufferError);
   });
 
   it('accepts a drawn map (opaque background layer)', () => {

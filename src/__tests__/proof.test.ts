@@ -234,6 +234,17 @@ describe('POST /proof', () => {
     expect((await post({ snapshot })).status).toBe(200);
   });
 
+  it('refuses an empty framebuffer with a 500 and a safe [EMPTY-FRAMEBUFFER] log line', async () => {
+    renderFrame.mockImplementationOnce((w, h, cb) => cb(null, Buffer.alloc(w * h * 4)));
+    const err = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const failed = await post({ snapshot });
+    const lines = err.mock.calls.map(c => c.join(' '));
+    err.mockRestore();
+    expect(failed.status).toBe(500);
+    expect(lines.some(l => l.includes('[proof] [EMPTY-FRAMEBUFFER] [render] empty framebuffer'))).toBe(true);
+    expect(lines.join('\n')).not.toContain(snapshot.displayCity);
+  });
+
   it('rejects invalid PNG output before sending image headers', async () => {
     vi.spyOn(printPng, 'encodePrintPng').mockResolvedValueOnce(Buffer.from('invalid PNG'));
     const result = await post({ snapshot, maxHeight: 80 });

@@ -23,7 +23,7 @@
  */
 import express, { Request, Response } from 'express';
 import { timingSafeEqual, createHmac } from 'crypto';
-import { assertFramebufferDrawn } from './framebuffer-check.js';
+import { assertFramebufferDrawn, EmptyFramebufferError } from './framebuffer-check.js';
 import { existsSync } from 'fs';
 import { join, basename } from 'path';
 import { put } from '@vercel/blob';
@@ -1042,6 +1042,9 @@ async function renderConfigToPng(
   } catch (err) {
     if (err instanceof ProofInputError) throw err;
     if (!proof) console.error('[fulfill] Render error:', err);
+    // A proof hides render errors (they can quote snapshot text), but an empty
+    // framebuffer means the GL path is broken for orders too: log it, safely.
+    else if (err instanceof EmptyFramebufferError) console.error(`[proof] [EMPTY-FRAMEBUFFER] ${err.message}`);
     return { ok: false, kind: 'failed' };
   }
 
