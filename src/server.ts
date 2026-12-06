@@ -1504,28 +1504,35 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   let dimensionsArePrintArea = body.dimensionsArePrintArea === true;
   let plan = await planFulfillment(planInput({ dimensionsArePrintArea }));
 
-  // Catalogue canvas still needs the snapshot before we ack. Legacy orders
+  // Catalogue orders need every supplied snapshot validated before we ack. Legacy orders
   // download it after 202, which is what they do today — the ack stays fast
   // so a slow blob fetch cannot hold the Shopify webhook open. A dry run
   // downloads only to read dimensionsArePrintArea and to fail a bad configUrl;
   // it does not render pixels and does not call a vendor.
   let preloadedCfg: MapvibeConfigSnapshot | null = null;
-  if ((plan.kind === 'accept' || plan.kind === 'dry-run') && plan.mode === 'catalogue' && plan.needsRender && configUrl) {
+  let snapshotHasMarkers = false;
+  if ((plan.kind === 'accept' || plan.kind === 'dry-run') && plan.mode === 'catalogue' && configUrl) {
     preloadedCfg = await downloadConfigSnapshot(configUrl);
     if (!preloadedCfg) {
-      plan = await planFulfillment(planInput({ dimensionsArePrintArea, configDownloaded: false }));
-    } else if (preloadedCfg.dimensionsArePrintArea === true && !dimensionsArePrintArea) {
-      dimensionsArePrintArea = true;
-      plan = await planFulfillment(planInput({ dimensionsArePrintArea: true, configDownloaded: true }));
+      // Without the snapshot we cannot know whether the supplied PNG needs icons.
+      notifyFulfillFail(externalId, 'config-render', 'Config snapshot could not be loaded');
+      res.status(422).json({ error: 'Config snapshot could not be loaded' });
+      return;
     }
   }
 
   if (preloadedCfg) {
-    try { validateMarkers(preloadedCfg); } catch (err) {
+    try { snapshotHasMarkers = validateMarkers(preloadedCfg).length > 0; } catch (err) {
       if (!(err instanceof InvalidMarkersError)) throw err;
       notifyInvalidMarkers(externalId, err);
       res.status(422).json({ error: err.reason, detail: err.message });
       return;
+    }
+    if ((plan.kind === 'accept' || plan.kind === 'dry-run')
+        && (plan.needsRender || snapshotHasMarkers)
+        && preloadedCfg.dimensionsArePrintArea === true && !dimensionsArePrintArea) {
+      dimensionsArePrintArea = true;
+      plan = await planFulfillment(planInput({ dimensionsArePrintArea: true, configDownloaded: true }));
     }
   }
 
@@ -1556,7 +1563,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   // first; the async render below raises the same alert and does not call a
   // vendor. Holding the legacy ack open for the blob fetch would risk a
   // Shopify webhook timeout and a second dispatch.
-  if (preloadedCfg && decision.needsRender) {
+  if (preloadedCfg && (decision.needsRender || snapshotHasMarkers)) {
     const styleRoute = resolveFulfillRoute(preloadedCfg, RENDER_ENGINE, detailedRoads);
     if (styleRoute.engine === 'rejected') {
       notifyRejectedFulfillRoute(styleRoute, {
@@ -1631,7 +1638,17 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     let failSku = decision.mode === 'catalogue' ? decision.gate.sku : (decision.sku ?? 'legacy');
 
     if (decision.mode === 'legacy') {
-      finalPngUrl = pngUrl ?? null;
+      // Config-only orders already download and validate inside the render queue.
+      // Inspect a snapshot accompanying a PNG before allowing the passthrough.
+      if (configUrl && pngUrl) {
+        preloadedCfg = await downloadConfigSnapshot(configUrl);
+        if (!preloadedCfg) {
+          notifyFulfillFail(externalId, 'config-render', 'Config snapshot could not be loaded');
+          return;
+        }
+        snapshotHasMarkers = validateMarkers(preloadedCfg).length > 0;
+      }
+      finalPngUrl = snapshotHasMarkers ? null : (pngUrl ?? null);
       if (!finalPngUrl && configUrl) {
         console.log(`[fulfill] Config path — rendering for ${externalId}`);
         await renderQueue.add(async () => memoryWatch.track(
@@ -1640,7 +1657,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
             const dimsOverride = (widthCmOverride && heightCmOverride)
               ? { widthCm: widthCmOverride, heightCm: heightCmOverride }
               : undefined;
-            const rendered = await renderConfigToBlobUrl(configUrl, dimsOverride, detailedRoads);
+            const rendered = await renderConfigToBlobUrl(configUrl, dimsOverride, detailedRoads, preloadedCfg);
             if (rendered.ok) {
               finalPngUrl = rendered.url;
             } else if (rendered.kind === 'rejected') {
@@ -1663,8 +1680,9 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     } else {
       const accepted = decision.gate;
       const printWindow = decision.printWindow;
-      finalPngUrl = accepted.needsRender ? null : (pngUrl ?? null);
-      if (accepted.needsRender) {
+      const needsRender = accepted.needsRender || snapshotHasMarkers;
+      finalPngUrl = needsRender ? null : (pngUrl ?? null);
+      if (needsRender) {
         console.log(`[fulfill] Config path — ${accepted.sku} ${accepted.widthCm}×${accepted.heightCm} cm → ${accepted.dims.width}×${accepted.dims.height}px @ ${accepted.dims.actualDpi} DPI wrap=${printWindow.wrapApplied}`);
         await renderQueue.add(async () => memoryWatch.track(
           `fulfill ${externalId} ${accepted.sku} ${accepted.widthCm}×${accepted.heightCm}cm`,

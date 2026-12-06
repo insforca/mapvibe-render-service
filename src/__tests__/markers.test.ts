@@ -223,6 +223,47 @@ describe('entry points and assembled-sheet rendering', () => {
     expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
     for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
   });
+  for (const mode of ['catalogue', 'legacy'] as const) {
+    const planWithPng = () => ({ kind: 'accept', mode, needsRender: false, sku: null,
+      callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1,
+      gate: { sku: 'fixture', vendor: 'gelato', needsRender: false, gelatoProductUid: 'fixture',
+        widthCm: 2.54, heightCm: 2.54, dims: { width: 400, height: 400, actualDpi: 400 } },
+      printWindow: { hasWrap: false, wrapApplied: false, visibleFractionW: 1, visibleFractionH: 1,
+        visibleWIn: 1, visibleHIn: 1, safeInsetIn: null } });
+    const fulfillWithPng = () => invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1,
+      pngUrl: 'https://blob.invalid/supplied.png', configUrl: 'https://blob.invalid/config.json' });
+    it(`${mode}: pngUrl + configUrl with markers dispatches the rendered config URL`, async () => {
+      vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify(snapshot)));
+      vi.mocked(put).mockResolvedValueOnce({ url: 'https://blob.invalid/rendered.png' } as any);
+      expect((await fulfillWithPng()).statusCode).toBe(202);
+      await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledWith('fixture', {}, 'fixture', 1, 'fixture', 'https://blob.invalid/rendered.png'));
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(frames).toHaveBeenCalled();
+      const pixels = await sharp(vi.mocked(put).mock.calls[0][1] as Buffer).raw().toBuffer();
+      expect(pixels.includes(Buffer.from([255, 0, 0]))).toBe(true);
+      expect(fulfillGelato).toHaveBeenCalledTimes(1);
+      expect(fulfillPrintful).not.toHaveBeenCalled(); expect(fulfillProdigi).not.toHaveBeenCalled();
+    });
+    for (const changes of [{ markers: [] }, { markers: undefined, markerSchema: undefined }, { showMarkers: false }]) {
+      it(`${mode}: pngUrl + configUrl preserves the supplied PNG for ${JSON.stringify(changes)}`, async () => {
+        vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
+        vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, ...changes })));
+        expect((await fulfillWithPng()).statusCode).toBe(202);
+        await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledWith('fixture', {}, 'fixture', 1, 'fixture', 'https://blob.invalid/supplied.png'));
+        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
+      });
+    }
+    it(`${mode}: pngUrl + configUrl with invalid markers alerts and holds dispatch`, async () => {
+      vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
+      vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, markerSchema: 99 })));
+      expect((await fulfillWithPng()).statusCode).toBe(mode === 'catalogue' ? 422 : 202);
+      await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledWith('fixture', 'invalid-markers', 'Unsupported markerSchema; expected 1'));
+      expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
+      for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
+    });
+  }
   for (const bearing of [0, 30]) it(`places markers identically through single-pass and stitched paths at ${bearing} degrees`, async () => {
     const dims = vi.spyOn(renderDims, 'computeRenderDims');
     const render = async (numTiles: number) => {
