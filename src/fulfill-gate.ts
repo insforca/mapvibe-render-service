@@ -238,7 +238,8 @@ function evaluateCatalogueRow(row: ReturnType<typeof loadCatalogue>[number], sku
       `SKU ${sku} has no pngUrl and no configUrl, so there is nothing to print.`,
     );
   }
-  if (needsRender && input.configDownloaded === false) {
+  // A supplied PNG cannot establish that an unavailable snapshot has no markers.
+  if (input.hasConfigUrl && input.configDownloaded === false) {
     return fail(
       502,
       'config-render',

@@ -1,4 +1,5 @@
 import { canvasCreditPixels, paintCredits } from './credit-halo.js';
+import { drawMarkers, validateMarkers, type MarkerCamera } from './markers.js';
 import { innerViewportPx, type ResolvedPrintWindow } from './print-window.js';
 import { fontOutline } from './font-outline.js';
 import { resolvePickerFont, pickerFamily } from './picker-fonts.js';
@@ -660,7 +661,12 @@ export function applyFades(ctx: any, W: number, H: number, color: string, fadeSt
 
 /** Shared compositor for both render paths. Legacy fade choices stay frozen. */
 export function compositePosterOverlay(ctx: any, width: number, height: number, overlay: any,
-  lat: number, lon: number, legacyFadeColor: string, legacyFadeStyle: string, printWindow?: ResolvedPrintWindow): void {
+  lat: number, lon: number, legacyFadeColor: string, legacyFadeStyle: string, printWindow?: ResolvedPrintWindow, markerCamera?: MarkerCamera): void {
+  const markers = validateMarkers(overlay);
+  if (markers.length) {
+    if (!markerCamera) throw new Error('Resolved print camera required for markers');
+    drawMarkers(ctx, width, height, markers, markerCamera, printWindow);
+  }
   const inset = printWindow?.safeInsetIn && printWindow.visibleWIn > 0
     ? printWindow.safeInsetIn * (printWindow.hasWrap ? width * printWindow.visibleFractionW : width) / printWindow.visibleWIn
     : undefined;

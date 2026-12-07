@@ -1,0 +1,92 @@
+name: proof-linux
+
+# Linux print proof: renders the same posters through /proof with main and
+# with this commit, then compares them pixel by pixel. Two local servers,
+# a per-run random key, no vendor keys, no upload, no alert.
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'scripts/proof-linux/**'
+      - '.github/workflows/proof-linux.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  proof:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      MESA_LOADER_DRIVER_OVERRIDE: swrast
+      DISPLAY: ':99'
+    steps:
+      - name: Check out this commit into head/
+        uses: actions/checkout@v4
+        with:
+          path: head
+          persist-credentials: false
+
+      - name: Check out main into base/
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          path: base
+          persist-credentials: false
+
+      - name: System libraries (same set as the Dockerfile)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev \
+            libgl1 libgl1-mesa-dri libglx0 libglx-mesa0 libopengl0 \
+            libegl1 libegl-mesa0 libgles2 libx11-6 libxext6 xvfb libuv1 \
+            fonts-liberation fonts-dejavu-core
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            head/package-lock.json
+            base/package-lock.json
+
+      - name: Install and build both
+        run: |
+          for d in base head; do (cd $d && npm ci --no-audit --no-fund && npx tsc); done
+
+      - name: Start Xvfb
+        run: |
+          Xvfb :99 -screen 0 1024x768x24 +render -noreset &
+          for i in $(seq 1 20); do [ -e /tmp/.X11-unix/X99 ] && exit 0; sleep 0.5; done
+          echo "::error::Xvfb did not start"; exit 1
+
+      - name: Proofs (base, then head, one server at a time)
+        run: |
+          set -e
+          export PROOF_KEY="$(openssl rand -hex 24)"
+          echo "::add-mask::$PROOF_KEY"
+          mkdir -p proof-out
+          for d in base head; do
+            (cd $d && PORT=9001 RENDER_API_SECRET="$PROOF_KEY" node dist/server.js > ../proof-out/server-$d.log 2>&1 &)
+            for i in $(seq 1 60); do curl -sf http://127.0.0.1:9001/health > /dev/null && break; sleep 2; done
+            node head/scripts/proof-linux/run.mjs --url http://127.0.0.1:9001 --label $d --out proof-out || echo "$d had failures" >> proof-out/failures.txt
+            pkill -f "node dist/server.js" || true
+            sleep 3
+          done
+          test ! -e proof-out/failures.txt
+
+      - name: Compare
+        if: ${{ !cancelled() }}
+        working-directory: head
+        run: node scripts/proof-linux/compare.mjs ../proof-out
+
+      - name: Upload proofs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proof-linux-${{ github.run_id }}
+          path: proof-out
+          retention-days: 14

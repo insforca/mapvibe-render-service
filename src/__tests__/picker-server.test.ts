@@ -5,6 +5,8 @@ import ts from 'typescript';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { resolvePickerFont } from '../picker-fonts.js';
 import { BUNDLED_FONTS } from '../bundled-fonts.js';
+import { validateMarkers } from '../markers.js';
+import { resolvePrintCamera, stillExtent } from '../print-parity.js';
 
 // Execute the real startup/font and tiled functions in a fresh isolated module,
 // replacing GL, disk cache, encoder and stitching. No server, routes or sockets.
@@ -34,6 +36,7 @@ async function freshServer(missingPicker = false, invalidPicker = false) {
       registrations.push({ path, ...options });
     },
     fetch, AbortSignal, Buffer, Uint8ClampedArray, Date,
+    validateMarkers, resolvePrintCamera, stillExtent, MAX_ZOOM_RENDER: 20,
     mercLatToY: (n: number) => n, mercYToLat: (n: number) => n,
     renderPngInternal: tile, sharp: () => ({ composite: () => ({ raw: () => ({ toBuffer: async () => Buffer.alloc(16) }) }) }),
     createCanvas: () => ({ getContext: () => ctx }), compositePosterOverlay: (...args: any[]) => draw(),
