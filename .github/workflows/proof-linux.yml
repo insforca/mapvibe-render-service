@@ -6,6 +6,7 @@ name: proof-linux
 on:
   push:
     paths:
+      - 'src/**'
       - 'scripts/proof-linux/**'
       - '.github/workflows/proof-linux.yml'
   workflow_dispatch:
