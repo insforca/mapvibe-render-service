@@ -11,12 +11,13 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const arg = name => process.argv[process.argv.indexOf(`--${name}`) + 1];
+const arg = name => { const i = process.argv.indexOf(`--${name}`); return i < 0 ? undefined : process.argv[i + 1]; };
 const url = arg('url');
 const label = arg('label');
-const out = join(arg('out'), label);
+const outRoot = arg('out');
 const key = process.env.PROOF_KEY;
-if (!url || !label || !key) throw new Error('--url, --label, --out and PROOF_KEY are required');
+if (!url || !label || !outRoot || !key) throw new Error('--url, --label, --out and PROOF_KEY are required');
+const out = join(outRoot, label);
 mkdirSync(out, { recursive: true });
 
 const here = dirname(fileURLToPath(import.meta.url));
