@@ -1526,7 +1526,8 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   if (preloadedCfg) {
     try { snapshotHasMarkers = validateMarkers(preloadedCfg).length > 0; } catch (err) {
       if (!(err instanceof InvalidMarkersError)) throw err;
-      notifyInvalidMarkers(externalId, err);
+      // A dry run reports the problem in its response only, like every other dry-run rejection.
+      if (plan.kind !== 'dry-run') notifyInvalidMarkers(externalId, err);
       res.status(422).json({ error: err.reason, detail: err.message });
       return;
     }

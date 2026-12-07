@@ -293,6 +293,17 @@ describe('entry points and assembled-sheet rendering', () => {
     expect(frames).not.toHaveBeenCalled(); expect(put).not.toHaveBeenCalled();
     for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
   });
+  it('catalogue dry run: invalid markers return 422 without an alert', async () => {
+    vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'dry-run', mode: 'catalogue', needsRender: true, sku: null, dryRun: true, body: { dryRun: true },
+      callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 } as any);
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ ...snapshot, markerSchema: 99 })));
+    const res = await invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1, configUrl: 'https://blob.invalid/config.json', dryRun: true });
+    expect(res.statusCode).toBe(422);
+    expect(res.body).toEqual({ error: 'invalid-markers', detail: 'Unsupported markerSchema; expected 1' });
+    await new Promise(r => setTimeout(r, 50));
+    expect(notifyFulfillFail).not.toHaveBeenCalled();
+    for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
+  });
   it('legacy: configUrl-only unknown marker shape alerts and holds dispatch', async () => {
     vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode: 'legacy', needsRender: true,
       sku: null, callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 } as any);
