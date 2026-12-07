@@ -169,8 +169,14 @@ async function install({ cwd = process.cwd(), downloadAsset = download, digests 
   if (!relative || relative.startsWith('..') || path.isAbsolute(relative)) throw new Error('Module path must be inside package directory');
   const target = path.join(moduleDir, 'mbgl.node');
   const receipt = `${target}.sha256`;
-  if (fs.existsSync(target) && fs.existsSync(receipt)
-    && sha256(fs.readFileSync(target)) === fs.readFileSync(receipt, 'utf8').trim()) {
+  let installed;
+  try {
+    installed = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+  } catch {
+    // Missing, legacy or malformed receipts require a fresh verified install.
+  }
+  if (installed?.assetKey === key && installed.assetSha256 === expected
+    && fs.existsSync(target) && sha256(fs.readFileSync(target)) === installed.binarySha256) {
     log('maplibre installer: existing binary verified; no changes');
     return;
   }
@@ -194,7 +200,7 @@ async function install({ cwd = process.cwd(), downloadAsset = download, digests 
     const digest = sha256(fs.readFileSync(found[0]));
     fs.mkdirSync(moduleDir, { recursive: true });
     fs.copyFileSync(found[0], target);
-    fs.writeFileSync(receipt, `${digest}\n`);
+    fs.writeFileSync(receipt, JSON.stringify({ assetKey: key, assetSha256: expected, binarySha256: digest }) + '\n');
   } finally {
     fs.rmSync(temp, { recursive: true, force: true });
   }

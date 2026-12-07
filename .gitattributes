@@ -1,3 +1,7 @@
 # Font files and their licences must stay byte-identical to the pinned upstream sources.
 assets/fonts/** -text
 scripts/font-sheet/fonts/** -text
+
+# Keep installer source bytes identical to the npm tarball on every platform.
+vendor/maplibre-binary-installer/** text eol=lf
+vendor/maplibre-binary-installer-*.tgz -text

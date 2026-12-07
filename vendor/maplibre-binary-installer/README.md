@@ -12,7 +12,8 @@ directory; only one regular `mbgl.node` is copied into the package. Traversal
 paths, links and unsafe extended archive fields are refused before extraction.
 PAX metadata and its path overrides are validated before extraction. Global PAX
 headers and GNU extensions are refused.
-`mbgl.node.sha256` records the installed binary hash for idempotent reruns.
+`mbgl.node.sha256` stores a JSON receipt with the exact asset key, pinned archive SHA-256 and installed binary SHA-256. Reruns skip installation only when all
+three match; legacy or malformed receipts trigger a verified reinstall.
 MapLibre loads its binary directly at runtime and does not use this installer.
 
 When upgrading MapLibre, obtain the supported release assets' `digest` values
@@ -26,3 +27,10 @@ The current pins cover all 18 supplied MapLibre 6.4.1 assets.
 
 Remove this package, the root override and Docker vendor copy when a node-pre-gyp
 release supports tar 8 and passes the clean audit and Linux install proofs.
+
+The source directory remains reviewable; the root dependency uses the regular
+package at `vendor/maplibre-binary-installer-2.0.4.tgz` so npm links the CLI
+before dependent install scripts. After editing any source file, run from this
+directory: `npm pack --offline --ignore-scripts --pack-destination ..`.
+Rename npm's scoped output to `maplibre-binary-installer-2.0.4.tgz`.
+The offline test lists every tar entry and compares every file byte to source.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync, statSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
@@ -67,11 +67,58 @@ function transport(statusCode: number, headers: object = {}, chunks: Buffer[] = 
 }
 
 describe('MapLibre binary installer (offline)', () => {
+  it('uses a regular installer tarball whose every entry is byte-identical to source', () => {
+    const repo = resolve(__dirname, '../..');
+    const source = join(repo, 'vendor/maplibre-binary-installer');
+    const archive = 'vendor/maplibre-binary-installer-2.0.4.tgz';
+    const pkg = JSON.parse(readFileSync(join(repo, 'package.json'), 'utf8'));
+    expect(pkg.dependencies['@acalcutt/node-pre-gyp']).toBe('file:vendor/maplibre-binary-installer-2.0.4.tgz');
+    expect(pkg.overrides['@acalcutt/node-pre-gyp']).toBe('$@acalcutt/node-pre-gyp');
+    const files = (dir: string, prefix = ''): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const name = prefix + entry.name;
+      if (entry.isDirectory()) return files(join(dir, entry.name), name + '/');
+      expect(entry.isFile()).toBe(true);
+      return [name];
+    });
+    const expected = files(source).map(name => 'package/' + name).sort();
+    const entries = execFileSync('tar', ['-tzf', archive], { cwd: repo, encoding: 'utf8' }).trim().split(/\r?\n/).sort();
+    expect(entries).toEqual(expected);
+    for (const entry of entries) {
+      expect(execFileSync('tar', ['-xOzf', archive, entry], { cwd: repo })).toEqual(readFileSync(join(source, entry.slice('package/'.length))));
+    }
+  });
+  it('replaces an older pinned release at the same ABI when the package version changes', async () => {
+    const f = fixture();
+    await install(f.options);
+    writeFileSync(join(f.cwd, 'package.json'), JSON.stringify({ ...f.metadata, version: '6.4.2' }));
+    // A changed archive with different binary contents, at the same ABI.
+    const raw = gunzipSync(f.bytes);
+    const offset = raw.indexOf(Buffer.from('fake native binary'));
+    expect(offset).toBeGreaterThan(-1);
+    raw.write('next native binary', offset);
+    const bytes = gzipSync(raw);
+    const downloadAsset = vi.fn(async () => bytes);
+    await install({ ...f.options, downloadAsset, digests: { ...f.options.digests, [`6.4.2/${f.asset}`]: hash(bytes) } });
+    expect(downloadAsset).toHaveBeenCalledTimes(1);
+    expect(readFileSync(f.target, 'utf8')).toBe('next native binary');
+    expect(downloadAsset).toHaveBeenCalledWith(`https://github.com/maplibre/maplibre-native/releases/download/node-v6.4.2/${f.asset}`);
+  });
+  it('replaces an install when the pinned digest changes for the same asset key', async () => {
+    const f = fixture();
+    await install(f.options);
+    const bytes = gzipSync(gunzipSync(f.bytes), { level: 0 });
+    expect(hash(bytes)).not.toBe(hash(f.bytes));
+    const downloadAsset = vi.fn(async () => bytes);
+    await install({ ...f.options, downloadAsset, digests: { [f.key]: hash(bytes) } });
+    expect(downloadAsset).toHaveBeenCalledTimes(1);
+  });
   it('installs only mbgl.node at the ABI path after verifying a correct digest', async () => {
     const f = fixture(['nested/mbgl.node', 'other.txt']);
     await install(f.options);
     expect(readFileSync(f.target, 'utf8')).toBe('fake native binary');
-    expect(readFileSync(`${f.target}.sha256`, 'utf8').trim()).toBe(hash(readFileSync(f.target)));
+    expect(JSON.parse(readFileSync(`${f.target}.sha256`, 'utf8'))).toEqual({
+      assetKey: f.key, assetSha256: hash(f.bytes), binarySha256: hash(readFileSync(f.target)),
+    });
     expect(existsSync(join(f.cwd, 'other.txt'))).toBe(false);
     expect(f.options.downloadAsset).toHaveBeenCalledWith(`https://github.com/maplibre/maplibre-native/releases/download/node-v6.4.1/${f.asset}`);
   });
@@ -143,6 +190,14 @@ describe('MapLibre binary installer (offline)', () => {
     expect(makeTemp).not.toHaveBeenCalled();
     expect(existsSync(join(f.root, 'escaped'))).toBe(false);
     expect(existsSync(join(f.cwd, 'lib'))).toBe(false);
+  });
+  it.each(['legacy', 'malformed', 'missing'])('reinstalls a binary with a %s receipt', async kind => {
+    const f = fixture();
+    await install(f.options);
+    if (kind === 'missing') rmSync(f.target + '.sha256');
+    else writeFileSync(f.target + '.sha256', kind === 'legacy' ? hash(readFileSync(f.target)) : '{broken json');
+    await install(f.options);
+    expect(f.options.downloadAsset).toHaveBeenCalledTimes(2);
   });
   it('is a no-op on rerun, but replaces a corrupted binary', async () => {
     const f = fixture();
