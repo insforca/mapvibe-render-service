@@ -11,14 +11,25 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { put } from '@vercel/blob';
 import { fulfillGelato } from '../gelato.js';
 import { fulfillPrintful } from '../printful.js';
+import { fulfillProdigi } from '../prodigi.js';
+import { vendorFetch } from '../vendor-dispatch.js';
 import { planFulfillment } from '../fulfill-plan.js';
 import { rejectHeldFulfillment } from '../fulfill-dispatch.js';
 import { notifyFulfillFail, notifyFulfillHeld } from '../alerting.js';
+import * as framebufferCheck from '../framebuffer-check.js';
 import { notifyRejectedFulfillRoute } from '../style-fail.js';
 
 vi.mock('@vercel/blob', () => ({ put: vi.fn() }));
 vi.mock('../gelato.js', () => ({ fulfillGelato: vi.fn() }));
 vi.mock('../printful.js', () => ({ fulfillPrintful: vi.fn() }));
+vi.mock('../prodigi.js', () => ({ fulfillProdigi: vi.fn() }));
+vi.mock('../vendor-dispatch.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../vendor-dispatch.js')>(), vendorFetch: vi.fn(),
+}));
+vi.mock('../framebuffer-check.js', async importOriginal => {
+  const real = await importOriginal<typeof import('../framebuffer-check.js')>();
+  return { ...real, assertMapNonUniform: vi.fn(real.assertMapNonUniform) };
+});
 vi.mock('../fulfill-plan.js', () => ({ planFulfillment: vi.fn() }));
 vi.mock('../fulfill-dispatch.js', () => ({ rejectHeldFulfillment: vi.fn() }));
 vi.mock('../alerting.js', () => ({ notifyFulfillFail: vi.fn(), notifyFulfillHeld: vi.fn() }));
@@ -43,7 +54,14 @@ const snapshot = {
 const loadStyle = vi.fn();
 const viewport = vi.fn();
 type Draw = (err: Error | null, pixels?: Buffer) => void;
-const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, Buffer.alloc(width * height * 4, 255)));
+function drawnFrame(width: number, height: number) {
+  const buf = Buffer.alloc(width * height * 4, 255);
+  for (let p = 0; p < width * height; p++) {
+    buf[p * 4] = 102; buf[p * 4 + 1] = 131; buf[p * 4 + 2] = p % 2 ? 155 : 156;
+  }
+  return buf;
+}
+const renderFrame = vi.fn((width: number, height: number, done: Draw) => done(null, drawnFrame(width, height)));
 let server: Server;
 let time = Date.UTC(2030, 0, 1);
 
@@ -81,6 +99,8 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  renderFrame.mockReset();
+  renderFrame.mockImplementation((w, h, cb) => cb(null, drawnFrame(w, h)));
   time += 60_001;
   vi.spyOn(Date, 'now').mockImplementation(() => time);
 });
@@ -101,7 +121,7 @@ function post(body: unknown, headers: Record<string, string> = { 'x-api-key': ke
   });
 }
 
-const orderEffects = [put, fulfillGelato, fulfillPrintful, planFulfillment, rejectHeldFulfillment,
+const orderEffects = [put, fulfillGelato, fulfillPrintful, fulfillProdigi, vendorFetch, planFulfillment, rejectHeldFulfillment,
   notifyFulfillFail, notifyFulfillHeld, notifyRejectedFulfillRoute];
 function expectNoOrderEffects() {
   for (const effect of [...orderEffects, fetch]) expect(effect).not.toHaveBeenCalled();
@@ -172,6 +192,13 @@ describe('POST /proof', () => {
     const compute = renderDims.computeRenderDims;
     vi.spyOn(renderDims, 'computeRenderDims').mockImplementation((w, h, bounds) =>
       compute(w, h, bounds, { targetDpi: 12, minSinglePassDpi: 12, maxEdgePx: 400, maxPx: tiled ? 48_000 : 160_000 }));
+    // Geometry only: a plain white map keeps the pixel comparison exact on every
+    // platform (a textured mock rings under Lanczos on Linux), so the uniform-map
+    // guard, covered by its own tests, is bypassed here.
+    renderFrame.mockImplementation((w, h, cb) => cb(null, Buffer.alloc(w * h * 4, 255)));
+    const guard = vi.mocked(framebufferCheck.assertMapNonUniform);
+    guard.mockImplementation(() => {});
+    try {
     const face = { ...snapshot, lockupLayout: 'v2', showPosterText: true, includeCredits: true,
       displayCity: 'Lisbon', displayCountry: 'Portugal', mapWidth: 216, mapHeight: 288,
       bounds: { west: -0.3, east: 0.3, north: 0.4, south: -0.4 } };
@@ -192,6 +219,9 @@ describe('POST /proof', () => {
       // Cairo rounds a few gradient samples one level differently after translation.
       expect(crop.length).toBe(expected.length);
       expect(crop.every((channel, i) => Math.abs(channel - expected[i]) <= 1)).toBe(true);
+    }
+    } finally {
+      guard.mockImplementation((await vi.importActual<typeof import('../framebuffer-check.js')>('../framebuffer-check.js')).assertMapNonUniform);
     }
   });
 
@@ -255,7 +285,7 @@ describe('POST /proof', () => {
   it('declines competing proofs while a render holds the slot', async () => {
     let finish!: () => void;
     const started = new Promise<void>(resolve => renderFrame.mockImplementationOnce((w, h, cb) => {
-      finish = () => cb(null, Buffer.alloc(w * h * 4, 255));
+      finish = () => cb(null, drawnFrame(w, h));
       resolve();
     }));
     const first = post({ snapshot });
@@ -274,6 +304,87 @@ describe('POST /proof', () => {
     expect(limited.headers['retry-after']).toBe('60');
     time += 60_000;
     expect((await post({ snapshot })).status).toBe(200);
+  });
+});
+
+describe('blank config order refusal', () => {
+  it.each([false, true])('accepts a uniform water strip with content elsewhere and uploads/dispatches (other strip uniform=%s)', async otherUniform => {
+    const config = { ...snapshot, bearing: 35, bounds: { west: -1, east: 1, south: -2, north: 2 } };
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ snapshot: config })));
+    vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode: 'legacy', needsRender: true, sku: null,
+      callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 });
+    // Open water followed by roads, or a different uniform land colour.
+    // Both sheets have ample whole-map variation, despite a uniform strip.
+    renderFrame.mockImplementationOnce((w, h, cb) => cb(null, Buffer.alloc(w * h * 4, 255)));
+    renderFrame.mockImplementationOnce((w, h, cb) => {
+      const pixels = drawnFrame(w, h);
+      if (otherUniform) for (let p = 0; p < pixels.length; p += 4) pixels[p + 2] = 155;
+      cb(null, pixels);
+    });
+    vi.mocked(put).mockResolvedValueOnce({ url: 'https://blob.invalid/tiled.png' } as Awaited<ReturnType<typeof put>>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    expect((await post({ externalId: 'offline-uniform-strip', recipient: {}, label: 'fixture', quantity: 1,
+      configUrl: 'https://blob.invalid/tiled.json', widthCm: 2.54, heightCm: 5.08 }, { 'x-api-key': key }, '/fulfill')).status).toBe(202);
+    try {
+      await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledTimes(1));
+      expect(renderFrame).toHaveBeenCalledTimes(2);
+      expect(put).toHaveBeenCalledTimes(1);
+      expect(fetch).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls.flat().join(' ')).toContain('[tiled] stitching 2 tiles');
+      expect(error.mock.calls.flat().join(' ')).not.toContain('[EMPTY-FRAMEBUFFER]');
+      expect(notifyFulfillFail).not.toHaveBeenCalled();
+      for (const effect of [fulfillPrintful, fulfillProdigi, vendorFetch]) expect(effect).not.toHaveBeenCalled();
+    } finally {
+      renderFrame.mockReset();
+      renderFrame.mockImplementation((w, h, cb) => cb(null, drawnFrame(w, h)));
+      vi.mocked(put).mockReset();
+    }
+  });
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'holds a blank before upload, vendor dispatch or completion (tiled=%s, opaque=%s)', async (tiled, opaque) => {
+    const config = { ...snapshot, bounds: { west: -1, east: 1, south: -2, north: 2 } };
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ snapshot: config })));
+    vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode: 'legacy', needsRender: true, sku: null,
+      callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 });
+    if (tiled) renderFrame.mockImplementationOnce((w, h, cb) =>
+      cb(null, opaque ? Buffer.alloc(w * h * 4, 255) : drawnFrame(w, h)));
+    renderFrame.mockImplementationOnce((w, h, cb) => cb(null, Buffer.alloc(w * h * 4, opaque ? 255 : 0)));
+    vi.mocked(put).mockResolvedValueOnce({ url: 'https://blob.invalid/should-not-upload.png' } as Awaited<ReturnType<typeof put>>);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const configUrl = 'https://blob.invalid/blank.json';
+    const ack = await post({ externalId: 'offline-blank', recipient: {}, label: 'fixture', quantity: 1,
+      configUrl, ...(tiled ? { widthCm: 2.54, heightCm: 5.08 } : {}) }, { 'x-api-key': key }, '/fulfill');
+    expect(ack.status).toBe(202);
+    await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledTimes(1));
+    expect(notifyFulfillFail).toHaveBeenCalledWith('offline-blank', 'config-render', `renderConfigToBlobUrl failed for ${configUrl}`);
+    expect(renderFrame).toHaveBeenCalledTimes(tiled ? 2 : 1);
+    expect(fetch).toHaveBeenCalledTimes(1); // only the mocked config download
+    expect(log.mock.calls.flat().join(' ')).not.toMatch(/PNG uploaded|stitching|Order created/);
+    expect(error.mock.calls.flat().join(' ')).toContain('[fulfill] [EMPTY-FRAMEBUFFER]');
+    expect(error.mock.calls.flat().join(' ')).not.toContain(snapshot.displayCity);
+    // Queue release proves the async render has unwound; the alert stays singular.
+    expect((await post({ snapshot })).status).toBe(200);
+    expect(notifyFulfillFail).toHaveBeenCalledTimes(1);
+    for (const effect of [put, fulfillGelato, fulfillPrintful, fulfillProdigi, vendorFetch]) expect(effect).not.toHaveBeenCalled();
+    // There is no local ledger in this service. This also excludes an external
+    // completion/ledger HTTP write: the only fetch was the config download.
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.mocked(put).mockReset();
+  });
+
+  it('tags a transparent blank /fulfill refusal with [EMPTY-FRAMEBUFFER]', async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(JSON.stringify({ snapshot })));
+    vi.mocked(planFulfillment).mockResolvedValueOnce({ kind: 'accept', mode: 'legacy', needsRender: true, sku: null,
+      callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1 });
+    renderFrame.mockImplementationOnce((w, h, cb) => cb(null, Buffer.alloc(w * h * 4)));
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await post({ externalId: 'offline-blank-tag', recipient: {}, label: 'fixture', quantity: 1,
+      configUrl: 'https://blob.invalid/blank.json' }, { 'x-api-key': key }, '/fulfill')).status).toBe(202);
+    await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledTimes(1));
+    expect(error.mock.calls.flat().join(' ')).toContain('[fulfill] [EMPTY-FRAMEBUFFER] [render] empty framebuffer');
   });
 });
 
