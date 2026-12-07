@@ -35,6 +35,15 @@ const camera = (bearing = 0): MarkerCamera => ({ ...resolvePrintCamera({ zoom: 2
 const displayCamera = (): MarkerCamera => ({ ...camera(), cssWidth: 2200, cssHeight: 2200, bufferWidth: 2200, bufferHeight: 2200 });
 const overlay = { showPosterText: false, includeCredits: false, fadeStyle: 'none' };
 const pixel = (ctx: any, x: number, y: number) => [...ctx.getImageData(x, y, 1, 1).data];
+const redInkExtent = (data: ArrayLike<number>, width: number, height: number, channels = 4) => {
+  const xs: number[] = [], ys: number[] = [];
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const i = (y * width + x) * channels;
+    if (data[i] > 240 && data[i + 1] < 12 && data[i + 2] < 12) { xs.push(x); ys.push(y); }
+  }
+  expect(xs.length).toBeGreaterThan(0);
+  return { w: Math.max(...xs) - Math.min(...xs) + 1, h: Math.max(...ys) - Math.min(...ys) + 1 };
+};
 
 describe('marker validation', () => {
   it('keeps absent and explicitly hidden markers a no-op', () => {
@@ -128,14 +137,14 @@ describe('print marker geometry and pixels', () => {
     expect(pixel(ctx, 200, 200)).toEqual([0, 255, 0, 255]);
     expect(ctx.fillStyle).toBe('#0000ff');
   });
-  it('draws the primary white border and isolation halo around a filled icon', () => {
+  it('preserves the map just outside the icon square and in SVG gaps', () => {
     const cv = createCanvas(400, 400), ctx = cv.getContext('2d');
-    drawMarkers(ctx, 400, 400, [marker], { ...camera(), cssWidth: 2200 });
-    const border = pixel(ctx, 218, 200);
-    expect(border[1]).toBeGreaterThan(200);
-    const halo = pixel(ctx, 230, 200);
-    expect(halo.slice(0, 3)).toEqual([255, 255, 255]);
-    expect(halo[3]).toBeCloseTo(255 * .7, -1);
+    ctx.fillStyle = '#345678'; ctx.fillRect(0, 0, 400, 400);
+    drawMarkers(ctx, 400, 400, [{ ...marker, iconId: 'pin' }], displayCamera());
+    // Outside each side of [180, 220), plus the pin's central hole and side padding.
+    for (const [x, y] of [[179, 200], [220, 200], [200, 179], [200, 220], [200, 195], [181, 200]]) {
+      expect(pixel(ctx, x, y), `map at ${x},${y}`).toEqual([52, 86, 120, 255]);
+    }
   });
   it('composites before an opaque fade', () => {
     const cv = createCanvas(400, 400), ctx = cv.getContext('2d');
@@ -145,32 +154,31 @@ describe('print marker geometry and pixels', () => {
     const [r, g, b] = pixel(ctx, Math.round(p.x), Math.round(p.y));
     expect(r).toBeGreaterThanOrEqual(251); expect(r).toBe(g); expect(g).toBe(b);
   });
-  it('scales bounds-less border with output dimensions', () => {
-    const render = (w: number) => {
+  it('sizes icon ink to sizeFraction times face width within two pixels', () => {
+    for (const w of [400, 800]) for (const wrapped of [false, true]) {
       const ctx = createCanvas(w, w).getContext('2d');
-      const widths: number[] = [];
-      vi.spyOn(ctx, 'stroke').mockImplementation(() => { widths.push(ctx.lineWidth); });
-      drawMarkers(ctx, w, w, [marker], { ...camera(), ...resolvePrintCamera({ zoom: 2, outputWidth: w, outputHeight: w }) });
-      return widths.at(-1)!;
-    };
-    expect(render(800) / render(400)).toBeCloseTo(2, 6);
-  });
-  for (const iconId of ['square', 'pin']) it(`clips ${iconId} ink inside the circular ring`, () => {
-    const ctx = createCanvas(400, 400).getContext('2d');
-    drawMarkers(ctx, 400, 400, [{ ...marker, iconId }], displayCamera());
-    for (let y = 172; y < 228; y++) for (let x = 172; x < 228; x++) {
-      if (Math.hypot(x + .5 - 200, y + .5 - 200) < 19) continue;
-      const [r, g, b] = pixel(ctx, x, y);
-      expect(r - Math.min(g, b)).toBeLessThan(12);
+      const pw = { hasWrap: wrapped, wrapApplied: wrapped, visibleFractionW: .5, visibleFractionH: .5, visibleWIn: 10, visibleHIn: 10, safeInsetIn: null };
+      drawMarkers(ctx, w, w, [{ ...marker, iconId: 'circle' }], camera(), pw);
+      const extent = redInkExtent(ctx.getImageData(0, 0, w, w).data, w, w);
+      const size = marker.sizeFraction * w * (wrapped ? .5 : 1);
+      expect(Math.abs(extent.w - size)).toBeLessThanOrEqual(2);
+      expect(Math.abs(extent.h - size)).toBeLessThanOrEqual(2);
     }
   });
-  it('casts a full-strength exterior shadow below the circle without interior bleed', () => {
+  it('retains square SVG corner ink beyond a circular boundary', () => {
     const ctx = createCanvas(400, 400).getContext('2d');
-    drawMarkers(ctx, 400, 400, [{ ...marker, iconId: 'circle', color: 'transparent' }], displayCamera());
-    const below = pixel(ctx, 200, 223), above = pixel(ctx, 200, 176);
-    expect(below[0]).toBeLessThan(240);
-    expect(below[0]).toBeLessThan(above[0]);
-    expect(pixel(ctx, 200, 215).slice(0, 3)).toEqual([255, 255, 255]);
+    drawMarkers(ctx, 400, 400, [marker], displayCamera());
+    for (const [x, y] of [[185, 185], [214, 185], [185, 214], [214, 214]]) {
+      expect(pixel(ctx, x, y)).toEqual([255, 0, 0, 255]);
+    }
+  });
+  it('paints edge ink in the marker colour at full opacity', () => {
+    const ctx = createCanvas(400, 400).getContext('2d');
+    ctx.globalAlpha = .25;
+    drawMarkers(ctx, 400, 400, [{ ...marker, iconId: 'circle', color: '#12ab34' }], displayCamera());
+    const ink = pixel(ctx, 218, 200);
+    for (const [i, expected] of [18, 171, 52, 255].entries()) expect(Math.abs(ink[i] - expected)).toBeLessThanOrEqual(2);
+    expect(ctx.globalAlpha).toBe(.25);
   });
   it('makes no canvas calls for an empty list', () => drawMarkers(new Proxy({}, { get: () => { throw new Error('Canvas touched'); } }) as any, 400, 400, [], camera()));
 });
@@ -329,7 +337,7 @@ describe('entry points and assembled-sheet rendering', () => {
       await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledWith('fixture', 'invalid-markers', 'Unsupported markerSchema; expected 1'));
       for (const vendor of [fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(vendor).not.toHaveBeenCalled();
     });
-    if (mode === 'catalogue') it('wrapped print-area snapshot clips marker ink and does not expand the camera again', async () => {
+    if (mode === 'catalogue') it('wrapped print-area snapshot retains SVG corner ink and does not expand the camera again', async () => {
       const plan = planWithPng();
       plan.printWindow = { ...plan.printWindow, hasWrap: true, wrapApplied: false, visibleFractionW: .5, visibleFractionH: .5 };
       vi.mocked(planFulfillment).mockResolvedValue(plan as any);
@@ -340,8 +348,10 @@ describe('entry points and assembled-sheet rendering', () => {
       expect(planFulfillment).toHaveBeenLastCalledWith(expect.objectContaining({ dimensionsArePrintArea: true, configDownloaded: true }));
       expect(frames.mock.calls[0][0]).toMatchObject({ width: 400, height: 400 });
       const { data, info } = await sharp(vi.mocked(put).mock.calls[0][1] as Buffer).raw().toBuffer({ resolveWithObject: true });
-      const offset = (207 * info.width + 207) * info.channels;
-      expect(data[offset] - data[offset + 1]).toBeLessThan(12);
+      const offset = (206 * info.width + 206) * info.channels;
+      expect([...data.subarray(offset, offset + 3)]).toEqual([255, 0, 0]);
+      const outside = (200 * info.width + 211) * info.channels;
+      expect([...data.subarray(outside, outside + 3)]).toEqual([255, 255, 255]);
     });
     it(`${mode}: pngUrl + configUrl with markers dispatches the rendered config URL`, async () => {
       vi.mocked(planFulfillment).mockResolvedValueOnce(planWithPng() as any);
@@ -413,14 +423,17 @@ describe('entry points and assembled-sheet rendering', () => {
       expect([...data.subarray(offset, offset + 3)]).toEqual([255, 0, 0]);
     } finally { dims.mockRestore(); }
   });
-  it('bounds-less /render scales the primary ring with output size', async () => {
+  it('bounds-less /render scales the icon square with output size', async () => {
     const sample = async (width: number) => {
-      const res = await invoke('/render', { ...snapshot, bounds: undefined, markers: [marker], width, height: width });
+      const res = await invoke('/render', { ...snapshot, bounds: undefined, markers: [{ ...marker, iconId: 'circle' }], width, height: width });
       expect(res.statusCode).toBe(200);
       const { data, info } = await sharp(res.body).raw().toBuffer({ resolveWithObject: true });
-      return data[(Math.round(width * .5) * info.width + Math.round(width * .535)) * info.channels + 1];
+      const extent = redInkExtent(data, info.width, info.height, info.channels);
+      expect(Math.abs(extent.w - marker.sizeFraction * width)).toBeLessThanOrEqual(2);
+      expect(Math.abs(extent.h - marker.sizeFraction * width)).toBeLessThanOrEqual(2);
+      return extent.w;
     };
-    expect(Math.abs(await sample(400) - await sample(800))).toBeLessThanOrEqual(4);
+    expect(Math.abs(await sample(800) - 2 * await sample(400))).toBeLessThanOrEqual(2);
   });
   it('draws marker-only /render requests with text switched off', async () => {
     const res = await invoke('/render', { ...snapshot, width: 400, height: 400 });

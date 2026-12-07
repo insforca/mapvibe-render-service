@@ -6,7 +6,7 @@ import type { CanvasRenderingContext2D } from 'canvas';
 // eslint-disable-next-line @typescript-eslint/no-var-requires
 const nodeCanvas = (): typeof import('canvas') => require('canvas');
 import assets from './marker-assets.json';
-import { FALLBACK_INTERNAL_WIDTH_PX, type PrintCamera } from './print-parity.js';
+import type { PrintCamera } from './print-parity.js';
 import { innerViewportPx, type ResolvedPrintWindow } from './print-window.js';
 
 export class InvalidMarkersError extends Error {
@@ -102,38 +102,20 @@ export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number,
   if (!markers.length) return;
   if (camera.pitch !== undefined && camera.pitch !== 0) throw new InvalidMarkersError('pitch');
   const face = printWindow?.hasWrap ? innerViewportPx(W, H, printWindow.visibleFractionW, printWindow.visibleFractionH) : { w: W, h: H };
-  // MarkerOverlay divides the internal map by MAP_OVERZOOM_SCALE (5.5).
-  // Primary border/shadow CSS pixels scale from that displayed map to print.
-  const cssScale = W / (camera.source === 'output-pixels' ? FALLBACK_INTERNAL_WIDTH_PX : camera.cssWidth) * 5.5;
   ctx.save();
   try {
     ctx.beginPath(); ctx.rect((W - face.w) / 2, (H - face.h) / 2, face.w, face.h); ctx.clip();
     for (const marker of markers) {
       const { x, y } = projectMarker(marker, W, H, camera);
       const size = marker.sizeFraction * face.w;
-      const borderWidth = Math.min(2 * cssScale, size / 4);
       // Avoid allocating SVGs for copies entirely outside the visible face.
-      const reach = size * .9 + cssScale * 16;
+      // 0.75 exceeds the square's half-diagonal (sqrt(2) / 2),
+      // conservatively retaining every potentially visible corner.
+      const reach = size * .75;
       if (x + reach < (W - face.w) / 2 || x - reach > (W + face.w) / 2 || y + reach < (H - face.h) / 2 || y - reach > (H + face.h) / 2) continue;
       ctx.save();
       try {
-        ctx.globalAlpha = 1; // primary.opacity
-        // Primary isolation disc (haloScale 1.8, haloOpacity .7).
-        ctx.fillStyle = 'rgba(255,255,255,0.7)';
-        ctx.beginPath(); ctx.arc(x, y, size * .9, 0, Math.PI * 2); ctx.fill();
-        // CSS outer box shadows use the opaque border-box silhouette, regardless
-        // of the border/icon alpha. Clip the result outside that silhouette so
-        // transparent icons do not expose an inward shadow from a hollow ring.
-        ctx.save();
-        ctx.beginPath(); ctx.rect(0, 0, W, H); ctx.arc(x, y, size / 2, 0, Math.PI * 2); ctx.clip('evenodd');
-        ctx.shadowColor = 'rgba(0,0,0,0.35)'; ctx.shadowBlur = 8 * cssScale;
-        ctx.shadowOffsetY = 2 * cssScale;
-        ctx.fillStyle = '#000000';
-        ctx.beginPath(); ctx.arc(x, y, size / 2, 0, Math.PI * 2); ctx.fill();
-        ctx.shadowColor = 'transparent'; ctx.shadowBlur = 0; ctx.shadowOffsetY = 0;
-        ctx.fillStyle = 'rgba(0,0,0,0.08)';
-        ctx.beginPath(); ctx.arc(x, y, size / 2 + cssScale, 0, Math.PI * 2); ctx.fill();
-        ctx.restore();
+        ctx.globalAlpha = 1;
         const asset = assets.icons[marker.iconId];
         // These are trusted, generated SVGs only. Rasterize at print resolution,
         // preserving the SVG's viewBox aspect ratio, as the browser does.
@@ -141,15 +123,7 @@ export function drawMarkers(ctx: CanvasRenderingContext2D, W: number, H: number,
           .replace(/\swidth="[^"]*"/, ` width="${Math.max(1, Math.ceil(size))}"`)
           .replace(/\sheight="[^"]*"/, ` height="${Math.max(1, Math.ceil(size))}"`);
         const image = new (nodeCanvas().Image)(); image.src = Buffer.from(svg);
-        ctx.save();
-        // Keep ink inside the inner edge of the circular border, including
-        // antialiased SVG corners. The SVG retains its viewBox aspect ratio.
-        ctx.beginPath(); ctx.arc(x, y, size / 2 - borderWidth, 0, Math.PI * 2); ctx.clip();
         ctx.drawImage(image, x - size / 2, y - size / 2, size, size);
-        ctx.restore();
-        // Paint the border last so filled icons cannot cover their primary outline.
-        ctx.strokeStyle = 'rgba(255,255,255,0.92)'; ctx.lineWidth = borderWidth;
-        ctx.beginPath(); ctx.arc(x, y, size / 2 - ctx.lineWidth / 2, 0, Math.PI * 2); ctx.stroke();
       } finally { ctx.restore(); }
     }
   } finally { ctx.restore(); }
