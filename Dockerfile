@@ -31,6 +31,7 @@ RUN apt-get update && apt-get install -y curl ca-certificates gnupg \
   && rm -rf /var/lib/apt/lists/*
 
 COPY package.json package-lock.json tsconfig.json ./
+COPY vendor/ ./vendor/
 RUN npm ci
 
 COPY fonts/ ./fonts/
