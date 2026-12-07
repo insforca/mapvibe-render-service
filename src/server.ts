@@ -516,7 +516,7 @@ interface MapBounds {
  * Works at any zoom level; no browser or WebGL limitations.
  */
 
-async function renderPngInternal(params: RenderParams, collectStripStats?: (stats: FramebufferStats) => void): Promise<Buffer> {
+async function renderPngInternal(params: RenderParams, collectStripStats?: (stats: FramebufferStats, raw: Buffer) => void): Promise<Buffer> {
   const { styleJson, center, zoom, bearing = 0, pitch = 0, overlay, bounds } = params;
   if (overlay) validateMarkers({ ...overlay, pitch });
   const [lng, lat] = center;
@@ -623,8 +623,8 @@ async function renderPngInternal(params: RenderParams, collectStripStats?: (stat
   const stats = assertFramebufferVisible(rawRgba, bufW, bufH, `ratio ${camera.pixelRatio}`);
   // Tiled maps decide uniformity across all raw GL strips, never on a strip
   // alone or after compositing could have disguised a failed map.
-  if (collectStripStats) collectStripStats(stats);
-  else assertMapNonUniform(stats, bufW, bufH, `ratio ${camera.pixelRatio}`);
+  if (collectStripStats) collectStripStats(stats, rawRgba);
+  else assertMapNonUniform(stats, bufW, bufH, `ratio ${camera.pixelRatio}`, [rawRgba]);
   // Terraink draws the GL canvas into the export bitmap. When the output is
   // smaller than the internal map, ratio stays 1 and this scale-down keeps
   // stroke weight proportional. A 1px float remainder takes the same path.
@@ -713,7 +713,8 @@ async function renderTiledPng(
   const worldSize = 512 * 2 ** sheetCamera.zoom;
   const tileBaseH = Math.ceil(totalH / numTiles);
 
-  const rawTileBuffers: Array<{ buf: Buffer; top: number }> = [];
+  const tileBuffers: Array<{ buf: Buffer; top: number }> = [];
+  const rawTileBuffers: Buffer[] = [];
   const stripStats: FramebufferStats[] = [];
   for (let i = 0; i < numTiles; i++) {
     const tileTop   = i * tileBaseH;
@@ -741,16 +742,20 @@ async function renderTiledPng(
       printWindow: undefined,
       mapWidth: undefined,
       mapHeight: undefined,
-    }, stats => stripStats.push(stats));
-    rawTileBuffers.push({ buf: tileBuf, top: tileTop });
+    }, (stats, raw) => {
+      stripStats.push(stats);
+      rawTileBuffers.push(raw);
+    });
+    tileBuffers.push({ buf: tileBuf, top: tileTop });
   }
 
-  assertMapNonUniform(mergeFramebufferStats(stripStats), totalW, totalH, 'whole tiled map');
+  assertMapNonUniform(mergeFramebufferStats(stripStats), totalW, totalH, 'whole tiled map', rawTileBuffers);
+  rawTileBuffers.length = 0;
   if (!params.proof) console.log(`[tiled] stitching ${numTiles} tiles → ${totalW}×${totalH}px`);
   const stitchedRaw = await sharp({
     create: { width: totalW, height: totalH, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 255 } },
   })
-    .composite(rawTileBuffers.map(({ buf, top }) => ({ input: buf, top, left: 0 })))
+    .composite(tileBuffers.map(({ buf, top }) => ({ input: buf, top, left: 0 })))
     .raw()
     .toBuffer();
 

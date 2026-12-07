@@ -93,14 +93,33 @@ export function assertFramebufferVisible(rgba: Buffer, width: number, height: nu
 }
 
 /** Evaluate once for the whole map, before overlays or stitching. */
-export function assertMapNonUniform(stats: FramebufferStats, width: number, height: number, label: string): void {
-  const { samples, drawn, differing } = stats;
-  if (samples === 0 || differing / samples < MIN_DRAWN_FRACTION) {
-    throw new EmptyFramebufferError(`[render] empty framebuffer (${label}): ${drawn}/${samples} sampled pixels drawn, ${differing} differ from dominant colour at ${width}x${height}`);
+export function assertMapNonUniform(stats: FramebufferStats, width: number, height: number, label: string, rawBuffers: readonly Buffer[]): void {
+  let dominantColour = 0;
+  let dominantCount = 0;
+  for (const [colour, count] of stats.colours) {
+    if (count > dominantCount) {
+      dominantColour = colour;
+      dominantCount = count;
+    }
   }
+  // Use native buffer sizes: strips can be resized before the output is stitched.
+  let pixels = 0;
+  for (let b = 0; b < rawBuffers.length; b++) pixels += rawBuffers[b].length / 4;
+  const required = Math.ceil(MIN_DRAWN_FRACTION * pixels);
+  let differing = 0;
+  for (let b = 0; b < rawBuffers.length; b++) {
+    const rgba = rawBuffers[b];
+    for (let offset = 0; offset < rgba.length; offset += 4) {
+      // Invisible RGB is irrelevant; read words directly without allocating a copy or view.
+      const colour = rgba[offset + 3] === 0 ? 0 : rgba.readUInt32LE(offset);
+      if (colour !== dominantColour && ++differing >= required) return;
+    }
+  }
+  const { samples, drawn } = stats;
+  throw new EmptyFramebufferError(`[render] empty framebuffer (${label}): ${drawn}/${samples} sampled pixels drawn, ${differing}/${pixels} pixels differ from dominant colour at ${width}x${height}`);
 }
 
 /** Whole-map convenience check, including the per-call visibility validation. */
 export function assertFramebufferDrawn(rgba: Buffer, width: number, height: number, label: string): void {
-  assertMapNonUniform(assertFramebufferVisible(rgba, width, height, label), width, height, label);
+  assertMapNonUniform(assertFramebufferVisible(rgba, width, height, label), width, height, label, [rgba]);
 }

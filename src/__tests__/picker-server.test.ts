@@ -8,6 +8,7 @@ import { BUNDLED_FONTS } from '../bundled-fonts.js';
 import { validateMarkers } from '../markers.js';
 import { resolvePrintCamera, stillExtent } from '../print-parity.js';
 import { assertMapNonUniform, framebufferStats, mergeFramebufferStats, type FramebufferStats } from '../framebuffer-check.js';
+import { unsampledRoads } from './unsampled-roads.js';
 
 // Execute the real startup/font and tiled functions in a fresh isolated module,
 // replacing GL, disk cache, encoder and stitching. No server, routes or sockets.
@@ -27,8 +28,9 @@ async function freshServer(missingPicker = false, invalidPicker = false) {
   const draw = vi.fn(() => {
     expect(registrations.filter(f => f.path.includes('Montserrat'))).toHaveLength(3);
   });
-  const tile = vi.fn(async (_params: unknown, collect: (stats: FramebufferStats) => void) => {
-    collect(framebufferStats(Buffer.from([0, 0, 0, 255, 255, 255, 255, 255]), 2, 1));
+  const tile = vi.fn(async (_params: unknown, collect: (stats: FramebufferStats, raw: Buffer) => void) => {
+    const raw = Buffer.from([0, 0, 0, 255, 255, 255, 255, 255]);
+    collect(framebufferStats(raw, 2, 1), raw);
     return Buffer.alloc(16);
   });
   const sandbox: any = {
@@ -55,6 +57,21 @@ async function freshServer(missingPicker = false, invalidPicker = false) {
 afterEach(() => vi.restoreAllMocks());
 
 describe('offline picker fonts in the real server paths', () => {
+  it.each([1000, 999])('checks %i unsampled differing pixels across retained raw tiled strips', async different => {
+    const s = await freshServer();
+    for (const count of [500, different - 500]) {
+      const raw = unsampledRoads(1000, 500, count);
+      const stats = framebufferStats(raw, 1000, 500);
+      expect(stats.differing).toBe(0);
+      s.tile.mockImplementationOnce(async (_params: unknown, collect: (stats: FramebufferStats, raw: Buffer) => void) => {
+        collect(stats, raw);
+        return Buffer.from('encoded PNG placeholder');
+      });
+    }
+    const render = s.renderTiledPng({ bounds: { west: 0, east: 1, north: 1, south: 0 }, center: [0.5, 0.5] }, 1000, 1000, 2);
+    if (different === 1000) await expect(render).resolves.toBeInstanceOf(Buffer);
+    else await expect(render).rejects.toThrow(/empty framebuffer/);
+  });
   it('fails startup on missing or invalid bundled picker assets', async () => {
     await expect(freshServer(true)).rejects.toThrow('Missing bundled face');
     await expect(freshServer(false, true)).rejects.toThrow('Could not register');

@@ -1,3 +1,4 @@
+import { unsampledRoads } from './unsampled-roads.js';
 import { describe, expect, it } from 'vitest';
 import { assertFramebufferDrawn, assertFramebufferVisible, assertMapNonUniform, mergeFramebufferStats, EmptyFramebufferError, framebufferStats, MIN_DRAWN_FRACTION } from '../framebuffer-check.js';
 
@@ -76,6 +77,16 @@ describe('empty framebuffer guard', () => {
     expect(() => assertFramebufferDrawn(buf, 100, 100, 'below floor')).toThrow(EmptyFramebufferError);
   });
 
+  it('accepts 1,000 unsampled differing pixels in a million-pixel map', () => {
+    const raw = unsampledRoads(1000, 1000, 1000);
+    expect(framebufferStats(raw, 1000, 1000).differing).toBe(0);
+    expect(() => assertFramebufferDrawn(raw, 1000, 1000, 'sparse')).not.toThrow();
+  });
+
+  it('refuses 999 unsampled differing pixels in a million-pixel map', () => {
+    expect(() => assertFramebufferDrawn(unsampledRoads(1000, 1000, 999), 1000, 1000, 'sparse')).toThrow(EmptyFramebufferError);
+  });
+
   it('does not alias thin vertical roads with the old sampling stride', () => {
     // Old stride is 4, so column 101 was never inspected on this 800px sheet.
     const w = 800, h = 500;
@@ -99,9 +110,10 @@ describe('empty framebuffer guard', () => {
   });
 
   it('accepts a uniform visible strip while the whole-map check refuses it', () => {
-    const stats = assertFramebufferVisible(opaque(), W, H, 'strip');
+    const raw = opaque();
+    const stats = assertFramebufferVisible(raw, W, H, 'strip');
     expect(stats.drawn).toBe(stats.samples);
-    expect(() => assertMapNonUniform(stats, W, H, 'sheet')).toThrow(EmptyFramebufferError);
+    expect(() => assertMapNonUniform(stats, W, H, 'sheet', [raw])).toThrow(EmptyFramebufferError);
   });
 
   it('finds the dominant colour across strips rather than summing local differing counts', () => {
@@ -118,13 +130,18 @@ describe('empty framebuffer guard', () => {
     expect(stats.differing).toBe(180);
   });
 
-  it('applies the 0.1% differing floor once to merged strip samples', () => {
+  it('applies the 0.1% differing floor once to merged raw strips', () => {
     const strip = (different: number) => {
       const pixels = Buffer.alloc(100 * 100 * 4, 255);
       for (let p = 0; p < different; p++) pixels[p * 4] = 0;
-      return assertFramebufferVisible(pixels, 100, 100, 'strip');
+      return pixels;
     };
-    expect(() => assertMapNonUniform(mergeFramebufferStats([strip(0), strip(20)]), 100, 200, 'floor')).not.toThrow();
-    expect(() => assertMapNonUniform(mergeFramebufferStats([strip(0), strip(19)]), 100, 200, 'below floor')).toThrow(EmptyFramebufferError);
+    const check = (different: number) => {
+      const raw = [strip(0), strip(different)];
+      const stats = raw.map(pixels => assertFramebufferVisible(pixels, 100, 100, 'strip'));
+      assertMapNonUniform(mergeFramebufferStats(stats), 100, 200, 'floor', raw);
+    };
+    expect(() => check(20)).not.toThrow();
+    expect(() => check(19)).toThrow(EmptyFramebufferError);
   });
 });

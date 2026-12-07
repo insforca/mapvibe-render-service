@@ -16,6 +16,7 @@ import { vendorFetch } from '../vendor-dispatch.js';
 import { planFulfillment } from '../fulfill-plan.js';
 import { rejectHeldFulfillment } from '../fulfill-dispatch.js';
 import { notifyFulfillFail, notifyFulfillHeld } from '../alerting.js';
+import * as framebufferCheck from '../framebuffer-check.js';
 import { notifyRejectedFulfillRoute } from '../style-fail.js';
 
 vi.mock('@vercel/blob', () => ({ put: vi.fn() }));
@@ -25,6 +26,10 @@ vi.mock('../prodigi.js', () => ({ fulfillProdigi: vi.fn() }));
 vi.mock('../vendor-dispatch.js', async importOriginal => ({
   ...await importOriginal<typeof import('../vendor-dispatch.js')>(), vendorFetch: vi.fn(),
 }));
+vi.mock('../framebuffer-check.js', async importOriginal => {
+  const real = await importOriginal<typeof import('../framebuffer-check.js')>();
+  return { ...real, assertMapNonUniform: vi.fn(real.assertMapNonUniform) };
+});
 vi.mock('../fulfill-plan.js', () => ({ planFulfillment: vi.fn() }));
 vi.mock('../fulfill-dispatch.js', () => ({ rejectHeldFulfillment: vi.fn() }));
 vi.mock('../alerting.js', () => ({ notifyFulfillFail: vi.fn(), notifyFulfillHeld: vi.fn() }));
@@ -187,6 +192,13 @@ describe('POST /proof', () => {
     const compute = renderDims.computeRenderDims;
     vi.spyOn(renderDims, 'computeRenderDims').mockImplementation((w, h, bounds) =>
       compute(w, h, bounds, { targetDpi: 12, minSinglePassDpi: 12, maxEdgePx: 400, maxPx: tiled ? 48_000 : 160_000 }));
+    // Geometry only: a plain white map keeps the pixel comparison exact on every
+    // platform (a textured mock rings under Lanczos on Linux), so the uniform-map
+    // guard, covered by its own tests, is bypassed here.
+    renderFrame.mockImplementation((w, h, cb) => cb(null, Buffer.alloc(w * h * 4, 255)));
+    const guard = vi.mocked(framebufferCheck.assertMapNonUniform);
+    guard.mockImplementation(() => {});
+    try {
     const face = { ...snapshot, lockupLayout: 'v2', showPosterText: true, includeCredits: true,
       displayCity: 'Lisbon', displayCountry: 'Portugal', mapWidth: 216, mapHeight: 288,
       bounds: { west: -0.3, east: 0.3, north: 0.4, south: -0.4 } };
@@ -207,6 +219,9 @@ describe('POST /proof', () => {
       // Cairo rounds a few gradient samples one level differently after translation.
       expect(crop.length).toBe(expected.length);
       expect(crop.every((channel, i) => Math.abs(channel - expected[i]) <= 1)).toBe(true);
+    }
+    } finally {
+      guard.mockImplementation((await vi.importActual<typeof import('../framebuffer-check.js')>('../framebuffer-check.js')).assertMapNonUniform);
     }
   });
 
