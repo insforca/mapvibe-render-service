@@ -122,7 +122,15 @@ function validateArchive(bytes) {
   let pending = Object.create(null);
   for (let offset = 0; offset + 512 <= tar.length;) {
     const h = tar.subarray(offset, offset + 512);
-    if (h.every(byte => byte === 0)) return;
+    if (h.every(byte => byte === 0)) {
+      // Require both end blocks, then inspect every byte of trailing tar padding.
+      if (offset + 1024 > tar.length
+        || !tar.subarray(offset + 512, offset + 1024).every(byte => byte === 0)) {
+        throw new Error('Invalid archive terminator');
+      }
+      if (!tar.subarray(offset + 1024).every(byte => byte === 0)) throw new Error('Invalid archive padding');
+      return;
+    }
     safePath([field(h, 345, 500), field(h, 0, 100)].filter(Boolean).join('/'));
     const type = field(h, 156, 157);
     if (!['', '0', '5', 'x'].includes(type)) throw new Error('Unsafe archive entry type (links not supported)');

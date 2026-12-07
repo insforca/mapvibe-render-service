@@ -127,6 +127,45 @@ describe('MapLibre binary installer (offline)', () => {
     await install(f.options);
     expect(readFileSync(f.target, 'utf8')).toBe('fake native binary');
   });
+  it.each(['symlink header', 'regular mbgl.node'])('rejects one zero block followed by a %s before extraction', async kind => {
+    const f = fixture();
+    const raw = gunzipSync(f.bytes);
+    let offset = 0;
+    while (!raw.subarray(offset, offset + 100).toString('utf8').split('\0')[0].endsWith('mbgl.node')) {
+      const size = parseInt(raw.subarray(offset + 124, offset + 136).toString('ascii'), 8);
+      offset += 512 + Math.ceil(size / 512) * 512;
+      expect(offset).toBeLessThan(raw.length);
+    }
+    if (kind === 'symlink header') {
+      raw.write('2', offset + 156);
+      raw.write('00000000000\0', offset + 124, 'ascii');
+      raw.write('other.node', offset + 157, 'ascii');
+      raw.fill(32, offset + 148, offset + 156);
+      const checksum = raw.subarray(offset, offset + 512).reduce((sum, byte) => sum + byte, 0);
+      raw.write(checksum.toString(8).padStart(6, '0') + '\0 ', offset + 148, 'ascii');
+    }
+    const bytes = gzipSync(Buffer.concat([raw.subarray(0, offset), Buffer.alloc(512), raw.subarray(offset)]));
+    const makeTemp = vi.spyOn(require('node:fs'), 'mkdtempSync');
+    await expect(install({ ...f.options, downloadAsset: async () => bytes, digests: { [f.key]: hash(bytes) } })).rejects.toThrow('Invalid archive terminator');
+    expect(makeTemp).not.toHaveBeenCalled();
+    expect(f.options.log).not.toHaveBeenCalledWith('maplibre installer: extracting with system tar');
+    expect(existsSync(join(f.cwd, 'lib'))).toBe(false);
+  });
+  it('rejects non-zero bytes after the two end blocks before extraction', async () => {
+    const f = fixture();
+    const bytes = gzipSync(Buffer.concat([gunzipSync(f.bytes), Buffer.alloc(1024), Buffer.from([1])]));
+    const makeTemp = vi.spyOn(require('node:fs'), 'mkdtempSync');
+    await expect(install({ ...f.options, downloadAsset: async () => bytes, digests: { [f.key]: hash(bytes) } })).rejects.toThrow('Invalid archive padding');
+    expect(makeTemp).not.toHaveBeenCalled();
+    expect(f.options.log).not.toHaveBeenCalledWith('maplibre installer: extracting with system tar');
+    expect(existsSync(join(f.cwd, 'lib'))).toBe(false);
+  });
+  it('installs a normal system-tar archive with trailing zero padding', async () => {
+    const f = fixture();
+    const bytes = gzipSync(Buffer.concat([gunzipSync(f.bytes), Buffer.alloc(20 * 512)]));
+    await install({ ...f.options, downloadAsset: async () => bytes, digests: { [f.key]: hash(bytes) } });
+    expect(readFileSync(f.target, 'utf8')).toBe('fake native binary');
+  });
   it('rejects traversal hidden in a PAX path override', async () => {
     const f = fixture();
     const raw = gunzipSync(f.bytes);
@@ -246,5 +285,17 @@ describe('MapLibre binary installer (offline)', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     await pending;
     expect(req.destroy).toHaveBeenCalled();
+  });
+});
+
+describe('MapLibre binary installer lockfile entry', () => {
+  // npm keeps a file: tarball's old integrity when its version is unchanged, and
+  // npm ci then fails on Railway. Rebuilding the tarball must update the lockfile.
+  it('package-lock.json integrity matches the committed installer tarball', () => {
+    const lock = JSON.parse(readFileSync(resolve('package-lock.json'), 'utf8'));
+    const entry = lock.packages['node_modules/@acalcutt/node-pre-gyp'];
+    expect(entry.resolved).toBe('file:vendor/maplibre-binary-installer-2.0.4.tgz');
+    const actual = 'sha512-' + createHash('sha512').update(readFileSync(resolve('vendor/maplibre-binary-installer-2.0.4.tgz'))).digest('base64');
+    expect(entry.integrity).toBe(actual);
   });
 });
