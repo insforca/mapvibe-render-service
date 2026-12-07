@@ -24,7 +24,7 @@
 import express, { Request, Response } from 'express';
 import { InvalidMarkersError, validateMarkers, type MarkerConfig, type MarkerCamera } from './markers.js';
 import { timingSafeEqual, createHmac } from 'crypto';
-import { assertFramebufferDrawn, EmptyFramebufferError } from './framebuffer-check.js';
+import { assertFramebufferVisible, assertMapNonUniform, mergeFramebufferStats, EmptyFramebufferError, type FramebufferStats } from './framebuffer-check.js';
 import { existsSync } from 'fs';
 import { join, basename } from 'path';
 import { put } from '@vercel/blob';
@@ -516,7 +516,7 @@ interface MapBounds {
  * Works at any zoom level; no browser or WebGL limitations.
  */
 
-async function renderPngInternal(params: RenderParams): Promise<Buffer> {
+async function renderPngInternal(params: RenderParams, collectStripStats?: (stats: FramebufferStats) => void): Promise<Buffer> {
   const { styleJson, center, zoom, bearing = 0, pitch = 0, overlay, bounds } = params;
   if (overlay) validateMarkers({ ...overlay, pitch });
   const [lng, lat] = center;
@@ -620,10 +620,11 @@ async function renderPngInternal(params: RenderParams): Promise<Buffer> {
 
   const bufW = camera.bufferWidth;
   const bufH = camera.bufferHeight;
-  if (rawRgba.length !== bufW * bufH * 4) {
-    throw new Error(`[render] framebuffer is ${rawRgba.length} bytes, expected ${bufW}×${bufH} at ratio ${camera.pixelRatio}`);
-  }
-  assertFramebufferDrawn(rawRgba, bufW, bufH, `ratio ${camera.pixelRatio}`);
+  const stats = assertFramebufferVisible(rawRgba, bufW, bufH, `ratio ${camera.pixelRatio}`);
+  // Tiled maps decide uniformity across all raw GL strips, never on a strip
+  // alone or after compositing could have disguised a failed map.
+  if (collectStripStats) collectStripStats(stats);
+  else assertMapNonUniform(stats, bufW, bufH, `ratio ${camera.pixelRatio}`);
   // Terraink draws the GL canvas into the export bitmap. When the output is
   // smaller than the internal map, ratio stays 1 and this scale-down keeps
   // stroke weight proportional. A 1px float remainder takes the same path.
@@ -713,6 +714,7 @@ async function renderTiledPng(
   const tileBaseH = Math.ceil(totalH / numTiles);
 
   const rawTileBuffers: Array<{ buf: Buffer; top: number }> = [];
+  const stripStats: FramebufferStats[] = [];
   for (let i = 0; i < numTiles; i++) {
     const tileTop   = i * tileBaseH;
     const thisTileH = Math.min(tileBaseH, totalH - tileTop);
@@ -739,10 +741,11 @@ async function renderTiledPng(
       printWindow: undefined,
       mapWidth: undefined,
       mapHeight: undefined,
-    });
+    }, stats => stripStats.push(stats));
     rawTileBuffers.push({ buf: tileBuf, top: tileTop });
   }
 
+  assertMapNonUniform(mergeFramebufferStats(stripStats), totalW, totalH, 'whole tiled map');
   if (!params.proof) console.log(`[tiled] stitching ${numTiles} tiles → ${totalW}×${totalH}px`);
   const stitchedRaw = await sharp({
     create: { width: totalW, height: totalH, channels: 4, background: { r: 255, g: 255, b: 255, alpha: 255 } },
@@ -1059,10 +1062,10 @@ async function renderConfigToPng(
     }
   } catch (err) {
     if (err instanceof ProofInputError || err instanceof InvalidMarkersError) throw err;
-    if (!proof) console.error('[fulfill] Render error:', err);
     // A proof hides render errors (they can quote snapshot text), but an empty
     // framebuffer means the GL path is broken for orders too: log it, safely.
-    else if (err instanceof EmptyFramebufferError) console.error(`[proof] [EMPTY-FRAMEBUFFER] ${err.message}`);
+    if (err instanceof EmptyFramebufferError) console.error(`[${proof ? 'proof' : 'fulfill'}] [EMPTY-FRAMEBUFFER] ${err.message}`);
+    else if (!proof) console.error('[fulfill] Render error:', err);
     return { ok: false, kind: 'failed' };
   }
 

@@ -174,7 +174,7 @@ for (let mask = 0; mask < 16; mask++) {
     cameraExceedsGlLimits: () => null,
     validateMarkers: loadTs(path.resolve('src/markers.ts')).validateMarkers,
     stillExtent: loadTs(path.resolve('src/print-parity.ts')).stillExtent,
-    assertFramebufferDrawn: loadTs(path.resolve('src/framebuffer-check.ts')).assertFramebufferDrawn,
+    ...loadTs(path.resolve('src/framebuffer-check.ts')),
     MAX_RENDER_PX_WH: 14400, MAX_PX: 14400 ** 2, MAX_ZOOM_RENDER: 20,
     resolvePrintCamera: p => ({ zoom: 12, cssWidth: p.outputWidth, cssHeight: p.outputHeight,
       bufferWidth: p.outputWidth, bufferHeight: p.outputHeight, pixelRatio: 1, source: 'fixture' }),
@@ -182,7 +182,9 @@ for (let mask = 0; mask < 16; mask++) {
       load() {} release() {}
       render(p, cb) {
         const data = Buffer.alloc(p.width * p.height * 4);
-        for (let i = 0; i < data.length; i += 4) { data[i] = 102; data[i+1] = 131; data[i+2] = 155; data[i+3] = 255; }
+        // This fixture compares whole single-pass and tiled sheets. Both need
+        // map variation to pass the whole-map guard before testing text parity.
+        for (let i = 0; i < data.length; i += 4) { data[i] = 102; data[i+1] = 131; data[i+2] = (i / 4) % 2 ? 155 : 156; data[i+3] = 255; }
         cb(null, data);
       }
     } },

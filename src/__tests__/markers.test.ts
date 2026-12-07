@@ -248,7 +248,11 @@ describe('entry points and assembled-sheet rendering', () => {
         render(options: any, done: any) {
           const { width, height } = options;
           frames(options, this.options.ratio);
-          done(null, Buffer.alloc(stillExtent(width, this.options.ratio) * stillExtent(height, this.options.ratio) * 4, 255));
+          const pixels = Buffer.alloc(stillExtent(width, this.options.ratio) * stillExtent(height, this.options.ratio) * 4, 255);
+          // Also renders whole single-pass sheets, which must be non-uniform.
+          // Subtle texture preserves marker ink and stitched camera comparisons.
+          for (let p = 0; p < pixels.length / 4; p += 2) pixels[p * 4 + 2] = 254;
+          done(null, pixels);
         }
       } };
     });

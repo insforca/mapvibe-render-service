@@ -7,6 +7,7 @@ import { resolvePickerFont } from '../picker-fonts.js';
 import { BUNDLED_FONTS } from '../bundled-fonts.js';
 import { validateMarkers } from '../markers.js';
 import { resolvePrintCamera, stillExtent } from '../print-parity.js';
+import { assertMapNonUniform, framebufferStats, mergeFramebufferStats, type FramebufferStats } from '../framebuffer-check.js';
 
 // Execute the real startup/font and tiled functions in a fresh isolated module,
 // replacing GL, disk cache, encoder and stitching. No server, routes or sockets.
@@ -26,7 +27,10 @@ async function freshServer(missingPicker = false, invalidPicker = false) {
   const draw = vi.fn(() => {
     expect(registrations.filter(f => f.path.includes('Montserrat'))).toHaveLength(3);
   });
-  const tile = vi.fn(async () => Buffer.alloc(16));
+  const tile = vi.fn(async (_params: unknown, collect: (stats: FramebufferStats) => void) => {
+    collect(framebufferStats(Buffer.from([0, 0, 0, 255, 255, 255, 255, 255]), 2, 1));
+    return Buffer.alloc(16);
+  });
   const sandbox: any = {
     BUNDLED_FONTS, resolvePickerFont, join, basename, __dirname: join(process.cwd(), 'src'), console: { log() {}, warn: vi.fn() },
     existsSync: (p: string) => !(missingPicker && p.includes('Montserrat')) && !p.includes('mapvibe-fonts') && !p.startsWith('/usr'),
@@ -36,7 +40,7 @@ async function freshServer(missingPicker = false, invalidPicker = false) {
       registrations.push({ path, ...options });
     },
     fetch, AbortSignal, Buffer, Uint8ClampedArray, Date,
-    validateMarkers, resolvePrintCamera, stillExtent, MAX_ZOOM_RENDER: 20,
+    validateMarkers, resolvePrintCamera, stillExtent, assertMapNonUniform, mergeFramebufferStats, MAX_ZOOM_RENDER: 20,
     mercLatToY: (n: number) => n, mercYToLat: (n: number) => n,
     renderPngInternal: tile, sharp: () => ({ composite: () => ({ raw: () => ({ toBuffer: async () => Buffer.alloc(16) }) }) }),
     createCanvas: () => ({ getContext: () => ctx }), compositePosterOverlay: (...args: any[]) => draw(),
