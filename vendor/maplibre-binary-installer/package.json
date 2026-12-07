@@ -1,0 +1,6 @@
+{
+  "name": "@acalcutt/node-pre-gyp",
+  "version": "2.0.4",
+  "private": true,
+  "bin": { "node-pre-gyp": "install.cjs" }
+}
