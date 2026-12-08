@@ -1,0 +1,116 @@
+# Order-path e2e on render PRs (context MVP.md row 1.7). The test lives in the
+# studio repo (scripts/e2e/order-path.mjs, studio #285): a signed paid-order
+# webhook goes through the studio API and THIS commit's render service, and
+# exactly one vendor request must leave with the right product, size, address
+# and a non-blank print file of the SKU's pixel size.
+# No money, no production: vendors, Shopify Admin, Blob and alerts are
+# intercepted with fake per-run credentials (studio scripts/e2e/fetch-boundary.mjs);
+# only public map tiles go out. Studio main is read with PARITY_READ_TOKEN
+# (fine-grained, Contents read-only), as in test.yml. The render runs natively
+# on Linux with Mesa + Xvfb, as on Railway.
+# Not a required check yet: it must first prove stable over repeated runs.
+name: order-path-e2e
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'fonts/**'
+      - 'data/**'
+      - 'vendor/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - 'Dockerfile'
+      - 'start.sh'
+      - '.github/workflows/order-path-e2e.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: order-path-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      LIBGL_ALWAYS_SOFTWARE: '1'
+      MESA_LOADER_DRIVER_OVERRIDE: swrast
+      DISPLAY: ':99'
+    steps:
+      - name: Check out this repo into render/
+        uses: actions/checkout@v4
+        with:
+          path: render
+          persist-credentials: false
+
+      - name: Check the studio read token is configured
+        env:
+          PARITY_READ_TOKEN: ${{ secrets.PARITY_READ_TOKEN }}
+        run: |
+          if [ -z "$PARITY_READ_TOKEN" ]; then
+            echo "::error::PARITY_READ_TOKEN is missing or not available to this run (forks and Dependabot get no secrets). Ask the owner to add or renew it."
+            exit 1
+          fi
+
+      - name: Check out the studio repo (main) into studio/
+        uses: actions/checkout@v4
+        with:
+          repository: insforca/mapvibe-studio
+          ref: main
+          path: studio
+          token: ${{ secrets.PARITY_READ_TOKEN }}
+          persist-credentials: false
+
+      - name: System libraries (same set as the render Dockerfile)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev \
+            libgl1 libgl1-mesa-dri libglx0 libglx-mesa0 libopengl0 \
+            libegl1 libegl-mesa0 libgles2 libx11-6 libxext6 xvfb libuv1 \
+            fonts-liberation fonts-dejavu-core
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: |
+            render/package-lock.json
+            studio/package-lock.json
+
+      - name: Install studio dependencies
+        working-directory: studio
+        run: npm ci
+
+      - name: Install and build the render service (this commit)
+        working-directory: render
+        run: |
+          npm ci
+          npx tsc
+
+      - name: Start Xvfb
+        run: |
+          Xvfb :99 -screen 0 1024x768x24 +render -noreset &
+          for i in $(seq 1 20); do [ -e /tmp/.X11-unix/X99 ] && exit 0; sleep 0.5; done
+          echo "::error::Xvfb did not start"; exit 1
+
+      - name: Order-path e2e (studio main + this render commit)
+        working-directory: studio
+        env:
+          RENDER_SERVICE_DIR: ../render
+        run: node scripts/e2e/order-path.mjs --out scripts/e2e/out/render-pr
+
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: order-path-e2e-${{ github.run_id }}
+          path: studio/scripts/e2e/out/render-pr
+          retention-days: 14
