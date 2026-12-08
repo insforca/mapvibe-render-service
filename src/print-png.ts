@@ -21,6 +21,7 @@ export async function encodePrintPng(
   const icc = loadPackagedSrgbIcc().path;
   return sharp(Buffer.from(rawRgba), { raw: { width, height, channels: 4 } })
     .flatten({ background: '#ffffff' })
+    .resize(width - 1, height, { fit: 'fill' }) // TEMPORARY BREAK: proves the e2e catches a wrong print size; reverted next commit
     .toColorspace('srgb')
     .withMetadata({ density })
     .withIccProfile(icc)
