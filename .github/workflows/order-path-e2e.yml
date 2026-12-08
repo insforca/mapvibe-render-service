@@ -111,6 +111,6 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: order-path-e2e-${{ github.run_id }}
+          name: order-path-e2e-${{ github.run_id }}-${{ github.run_attempt }}
           path: studio/scripts/e2e/out/render-pr
           retention-days: 14
