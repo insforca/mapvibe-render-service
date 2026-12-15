@@ -7,7 +7,7 @@ import sharp from 'sharp';
 import { stillExtent } from '../print-parity.js';
 import * as renderDims from '../render-dims.js';
 import * as printPng from '../print-png.js';
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { put } from '@vercel/blob';
 import { fulfillGelato } from '../gelato.js';
 import { fulfillPrintful } from '../printful.js';
@@ -409,4 +409,35 @@ it('returns the same full PNG bytes that a config order uploads', async () => {
   }
   await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledTimes(1));
   expect(vi.mocked(put).mock.calls[0][1]).toEqual(proof.png);
+});
+
+describe('framed SKUs dispatch to the Gelato ready-to-hang frame, never Printful', () => {
+  const OLD_BR_18 = 'frame_and_poster_product_frs_18x24-inch_frc_dark-wood_frm_wood_frp_w12xt22-mm_gt_plexiglass__pf_18x24-inch_pt_80-lb-cover-uncoated_cl_4-0_ct_none_prt_none_ver';
+  it.each([
+    ['MVS-F-1824-BK', 3, 'framed_poster_mounted_450x600-mm-18x24-inch_black_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-2436-BK', 4, 'framed_poster_mounted_600x900-mm-24x36-inch_black_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-1824-BR', 3, 'framed_poster_mounted_450x600-mm-18x24-inch_dark-wood_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-2436-BR', 4, 'framed_poster_mounted_600x900-mm-24x36-inch_dark-wood_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver'],
+  ] as const)('%s with a stale Printful caller payload goes to Gelato %s', async (sku, staleVariant, uid) => {
+    const real = await vi.importActual<typeof import('../fulfill-plan.js')>('../fulfill-plan.js');
+    // This file shrinks the render caps for fixture-scale renders; the gate must see the production caps.
+    const actualCaps = (await vi.importActual<typeof import('../render-dims.js')>('../render-dims.js')).PRODUCTION_RENDER_CAPS;
+    const caps = renderDims.PRODUCTION_RENDER_CAPS as { -readonly [K in keyof typeof actualCaps]: (typeof actualCaps)[K] };
+    const fixtureCaps = { ...caps };
+    Object.assign(caps, actualCaps);
+    onTestFinished(() => { Object.assign(caps, fixtureCaps); });
+    const legacyLookup = vi.fn(async () => { throw new Error('legacy metafield lookup must not run for a catalogue SKU'); });
+    // The real planner decides; the server only receives its answer.
+    vi.mocked(planFulfillment).mockImplementation(input => real.planFulfillment(input, legacyLookup));
+    onTestFinished(() => { vi.mocked(planFulfillment).mockReset(); });
+    const ack = await post({ externalId: `frame-${sku}`, recipient: {}, label: sku, quantity: 1, sku,
+      provider: 'printful', variantId: staleVariant, gelatoProductUid: OLD_BR_18, shopifyVariantId: 555,
+      pngUrl: 'https://blob.invalid/frame.png' }, { 'x-api-key': key }, '/fulfill');
+    expect(ack.status, ack.png.toString()).toBe(202);
+    await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(fulfillGelato).mock.calls[0][2]).toBe(uid);
+    expect(fulfillPrintful).not.toHaveBeenCalled();
+    expect(fulfillProdigi).not.toHaveBeenCalled();
+    expect(legacyLookup).not.toHaveBeenCalled();
+  });
 });

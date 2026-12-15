@@ -1,5 +1,5 @@
 {
-  "source": "Offline snapshot for the catalogue validator. Assembled from the 2026-10-25 Design B research (Gelato product UIDs and Printful catalog variant ids, print areas, and stock). This file is not a live vendor response and must never be used to place an order.",
+  "source": "Offline snapshot for the catalogue validator. Assembled from the 2026-10-25 Design B research (Gelato product UIDs and Printful catalog variant ids, print areas, and stock). The four framed_poster_mounted (ready-to-hang) frame UIDs were added from a read-only Gelato product lookup on 2026-12-15 (activated, printable, ships to US). This file is not a live vendor response and must never be used to place an order.",
   "gelato": [
     {
       "productUid": "fine_arts_poster_geo_simplified_product_12-0_ver_400x500-mm-16x20-inch_200-gsm-80lb-enhanced-uncoated",
@@ -49,6 +49,34 @@
       "isPrintable": true,
       "widthMm": 609.6,
       "heightMm": 914.4
+    },
+    {
+      "productUid": "framed_poster_mounted_450x600-mm-18x24-inch_black_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver",
+      "activated": true,
+      "isPrintable": true,
+      "widthMm": 450,
+      "heightMm": 600
+    },
+    {
+      "productUid": "framed_poster_mounted_600x900-mm-24x36-inch_black_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver",
+      "activated": true,
+      "isPrintable": true,
+      "widthMm": 600,
+      "heightMm": 900
+    },
+    {
+      "productUid": "framed_poster_mounted_450x600-mm-18x24-inch_dark-wood_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver",
+      "activated": true,
+      "isPrintable": true,
+      "widthMm": 450,
+      "heightMm": 600
+    },
+    {
+      "productUid": "framed_poster_mounted_600x900-mm-24x36-inch_dark-wood_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver",
+      "activated": true,
+      "isPrintable": true,
+      "widthMm": 600,
+      "heightMm": 900
     }
   ],
   "printful": [

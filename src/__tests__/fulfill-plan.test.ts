@@ -7,8 +7,10 @@ const GELATO_1824 = 'fine_arts_poster_geo_simplified_product_12-0_ver_450x600-mm
 const GELATO_2436 = 'fine_arts_poster_geo_simplified_product_12-0_ver_600x900-mm-24x36-inch_200-gsm-80lb-enhanced-uncoated';
 const GELATO_2840 = 'fine_arts_poster_geo_simplified_product_12-0_ver_700x1000-mm-28x40-inch_200-gsm-80lb-enhanced-uncoated';
 const GELATO_A0 = 'fine_arts_poster_geo_simplified_product_12-0_ver_a0_200-gsm-80lb-enhanced-uncoated';
-const GELATO_F_1824_BR = 'frame_and_poster_product_frs_18x24-inch_frc_dark-wood_frm_wood_frp_w12xt22-mm_gt_plexiglass__pf_18x24-inch_pt_80-lb-cover-uncoated_cl_4-0_ct_none_prt_none_ver';
-const GELATO_F_2436_BR = 'frame_and_poster_product_frs_24x36-inch_frc_dark-wood_frm_wood_frp_w12xt22-mm_gt_plexiglass__pf_24x36-inch_pt_80-lb-cover-uncoated_cl_4-0_ct_none_prt_none_ver';
+const GELATO_F_1824_BK = 'framed_poster_mounted_450x600-mm-18x24-inch_black_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver';
+const GELATO_F_2436_BK = 'framed_poster_mounted_600x900-mm-24x36-inch_black_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver';
+const GELATO_F_1824_BR = 'framed_poster_mounted_450x600-mm-18x24-inch_dark-wood_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver';
+const GELATO_F_2436_BR = 'framed_poster_mounted_600x900-mm-24x36-inch_dark-wood_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver';
 
 /** Live Design B set. Canvas needs a config snapshot; posters and frames may use a PNG. */
 const DESIGN_B_DRY_RUN = [
@@ -30,11 +32,11 @@ const DESIGN_B_DRY_RUN = [
   },
   {
     sku: 'MVS-F-1824-BK', png: true,
-    body: { vendor: 'printful', gelatoProductUid: null, printfulVariantId: 3, productRef: '3', widthCm: 45.72, heightCm: 60.96, dpi: 400, widthPx: 7200, heightPx: 9600, printArea: { widthIn: 18, heightIn: 24 }, wrapApplied: false },
+    body: { vendor: 'gelato', productRef: GELATO_F_1824_BK, gelatoProductUid: GELATO_F_1824_BK, printfulVariantId: null, widthCm: 45.72, heightCm: 60.96, dpi: 400, widthPx: 7200, heightPx: 9600, printArea: { widthIn: 18, heightIn: 24 }, wrapApplied: false },
   },
   {
     sku: 'MVS-F-2436-BK', png: true,
-    body: { vendor: 'printful', gelatoProductUid: null, printfulVariantId: 4, productRef: '4', widthCm: 60.96, heightCm: 91.44, dpi: 400, widthPx: 9600, heightPx: 14400, printArea: { widthIn: 24, heightIn: 36 }, wrapApplied: false },
+    body: { vendor: 'gelato', productRef: GELATO_F_2436_BK, gelatoProductUid: GELATO_F_2436_BK, printfulVariantId: null, widthCm: 60.96, heightCm: 91.44, dpi: 400, widthPx: 9600, heightPx: 14400, printArea: { widthIn: 24, heightIn: 36 }, wrapApplied: false },
   },
   {
     sku: 'MVS-F-1824-BR', png: true,

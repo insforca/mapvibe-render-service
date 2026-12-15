@@ -99,16 +99,19 @@ describe('fulfill gate — catalogue routing', () => {
     expect(result.dims.actualDpi).toBeLessThanOrEqual(370);
   });
 
-  it('routes black frames to Printful variant ids from the table', () => {
-    const small = gate({ sku: 'MVS-F-1824-BK', hasPngUrl: true, hasConfigUrl: false });
-    const large = gate({ sku: 'MVS-F-2436-BK', hasPngUrl: true, hasConfigUrl: false });
-    expect(small.ok && large.ok).toBe(true);
-    if (!small.ok || !large.ok) return;
-    expect(small.vendor).toBe('printful');
-    expect(small.printfulVariantId).toBe(3);
-    expect(large.printfulVariantId).toBe(4);
-    expect(small.gelatoProductUid).toBeNull();
-    expect(small.hasWrap).toBe(false);
+  it.each([
+    ['MVS-F-1824-BK', 'framed_poster_mounted_450x600-mm-18x24-inch_black_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-2436-BK', 'framed_poster_mounted_600x900-mm-24x36-inch_black_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-1824-BR', 'framed_poster_mounted_450x600-mm-18x24-inch_dark-wood_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver'],
+    ['MVS-F-2436-BR', 'framed_poster_mounted_600x900-mm-24x36-inch_dark-wood_wood_w12xt22-mm_plexiglass_600x900-mm-24x36-inch_200-gsm-80lb-uncoated_4-0_ver'],
+  ])('routes framed %s to the Gelato ready-to-hang UID from the table', (sku, uid) => {
+    const r = gate({ sku, hasPngUrl: true, hasConfigUrl: false });
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.vendor).toBe('gelato');
+    expect(r.gelatoProductUid).toBe(uid);
+    expect(r.printfulVariantId).toBeNull();
+    expect(r.hasWrap).toBe(false);
   });
 
   it('renders white canvas at the print-area aspect and will not accept a pre-made PNG', () => {
