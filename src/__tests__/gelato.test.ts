@@ -95,8 +95,8 @@ describe('fulfillGelato — order POST', () => {
     expect(body.items[0].files).toEqual([{ type: 'default', url: 'https://blob.test/x.png' }]);
   });
 
-  it('submits a dark-wood frame UID as one default print file', async () => {
-    const frameUid = 'frame_and_poster_product_frs_18x24-inch_frc_dark-wood_frm_wood_frp_w12xt22-mm_gt_plexiglass__pf_18x24-inch_pt_80-lb-cover-uncoated_cl_4-0_ct_none_prt_none_ver';
+  it('submits a ready-to-hang frame UID as one default print file', async () => {
+    const frameUid = 'framed_poster_mounted_450x600-mm-18x24-inch_dark-wood_wood_w12xt22-mm_plexiglass_450x600-mm-18x24-inch_200-gsm-80lb-uncoated_4-0_ver';
     const fetchSpy = vi.fn(async () => new Response(JSON.stringify({ id: 'gel-order-frame' }), { status: 200 }));
     vi.stubGlobal('fetch', fetchSpy);
 
