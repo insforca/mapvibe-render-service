@@ -45,7 +45,7 @@ import { planFulfillment } from './fulfill-plan.js';
 import { healthIdentity } from './health-info.js';
 import { BUNDLED_FONTS } from './bundled-fonts.js';
 import { resolvePickerFont } from './picker-fonts.js';
-import { compositePosterOverlay, isLockupFont, resolveLockupFont, type LockupFont } from './poster-text.js';
+import { compositePosterOverlay, resolveLockupFont, type LockupFont } from './poster-text.js';
 import {
   cameraExceedsGlLimits,
   preparePrintStyle,
@@ -1135,10 +1135,7 @@ function finiteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
 }
 
-function snapshotDesignError({ lockupFont, margin }: { lockupFont?: unknown; margin?: unknown }): string | undefined {
-  if (lockupFont !== undefined && !isLockupFont(lockupFont)) {
-    return 'Unknown lockupFont. Expected roboto, space-plex or editorial';
-  }
+function snapshotDesignError({ margin }: { margin?: unknown }, printWindow?: ResolvedPrintWindow): string | undefined {
   if (margin === undefined) return;
   if (!isRecord(margin) || !finiteNumber(margin.fraction) || margin.fraction < 0 || margin.fraction > 0.1) {
     return 'margin.fraction must be a finite number between 0 and 0.1';
@@ -1146,15 +1143,20 @@ function snapshotDesignError({ lockupFont, margin }: { lockupFont?: unknown; mar
   if (typeof margin.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(margin.color)) {
     return 'margin.color must be a #RRGGBB hex color';
   }
+  if (margin.fraction > 0 && printWindow?.hasWrap) {
+    return 'A positive margin is not supported on canvas with a wrap. Set margin.fraction to 0 or omit margin.';
+  }
 }
 
 function snapshotRequiresRender(cfg: MapvibeConfigSnapshot): boolean {
   return validateMarkers(cfg).length > 0 || cfg.lockupFont === 'editorial' || (cfg.margin?.fraction ?? 0) > 0;
 }
 
-async function loadLegacySnapshot(configUrl: string, externalId: string): Promise<MapvibeConfigSnapshot | null> {
+async function loadLegacySnapshot(
+  configUrl: string, externalId: string, printWindow?: ResolvedPrintWindow,
+): Promise<MapvibeConfigSnapshot | null> {
   const cfg = await downloadConfigSnapshot(configUrl);
-  const reason = cfg ? snapshotDesignError(cfg) : 'Config snapshot could not be loaded';
+  const reason = cfg ? snapshotDesignError(cfg, printWindow) : 'Config snapshot could not be loaded';
   if (reason) {
     notifyFulfillFail(externalId, 'config-render', reason);
     return null;
@@ -1214,15 +1216,6 @@ app.post('/proof', (req, res, next) => {
       res.status(400).json({ error: 'Invalid snapshot or proof options' });
       return;
     }
-    const designError = snapshotDesignError(req.body.snapshot);
-    if (designError) throw new ProofInputError(designError);
-    validateMarkers(req.body.snapshot);
-    // Start only on an idle renderer. add() takes the slot synchronously, so
-    // competing proofs cannot build a backlog in front of a paid order.
-    if (renderQueue.pending || renderQueue.size) {
-      res.status(503).json({ error: 'Renderer busy, retry the proof later' });
-      return;
-    }
     const { snapshot, sku, widthCm, heightCm, detailedRoads, maxHeight } = req.body;
     let dimsOverride: PrintSizeOverride = { widthCm, heightCm };
     let printWindow: ResolvedPrintWindow | undefined;
@@ -1232,6 +1225,15 @@ app.post('/proof', (req, res, next) => {
       const target = renderTargetForRow(row);
       dimsOverride = target;
       printWindow = resolvePrintWindow(target, snapshot.dimensionsArePrintArea === true);
+    }
+    const designError = snapshotDesignError(snapshot, printWindow);
+    if (designError) throw new ProofInputError(designError);
+    validateMarkers(snapshot);
+    // Start only on an idle renderer. add() takes the slot synchronously, so
+    // competing proofs cannot build a backlog in front of a paid order.
+    if (renderQueue.pending || renderQueue.size) {
+      res.status(503).json({ error: 'Renderer busy, retry the proof later' });
+      return;
     }
     await renderQueue.add(() => memoryWatch.track('proof', async () => {
       const print = await renderConfigToPng(snapshot, { dimsOverride, printWindow, detailedRoads, proof: true });
@@ -1563,14 +1565,17 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   let snapshotNeedsRender = false;
   if ((plan.kind === 'accept' || plan.kind === 'dry-run') && plan.mode === 'catalogue' && configUrl) {
     preloadedCfg = await downloadConfigSnapshot(configUrl);
-    if (res.destroyed) return;
+    if (res.destroyed) {
+      console.warn('[fulfill] caller aborted before ack; nothing dispatched', externalId);
+      return;
+    }
     if (!preloadedCfg) {
       plan = await planFulfillment(planInput({ dimensionsArePrintArea, configDownloaded: false }));
     }
   }
 
-  if (preloadedCfg) {
-    const designError = snapshotDesignError(preloadedCfg);
+  if (preloadedCfg && (plan.kind === 'accept' || plan.kind === 'dry-run')) {
+    const designError = snapshotDesignError(preloadedCfg, plan.printWindow);
     if (designError) {
       if (plan.kind !== 'dry-run') notifyFulfillFail(externalId, 'config-render', designError);
       res.status(400).json({ error: designError });
@@ -1583,8 +1588,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
       res.status(422).json({ error: err.reason, detail: err.message });
       return;
     }
-    if ((plan.kind === 'accept' || plan.kind === 'dry-run')
-        && (plan.needsRender || snapshotNeedsRender)
+    if ((plan.needsRender || snapshotNeedsRender)
         && preloadedCfg.dimensionsArePrintArea === true && !dimensionsArePrintArea) {
       dimensionsArePrintArea = true;
       plan = await planFulfillment(planInput({ dimensionsArePrintArea: true, configDownloaded: true }));
@@ -1696,7 +1700,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
       // Config-only orders download inside the render queue. Inspect a
       // snapshot accompanying a PNG before allowing the passthrough.
       if (configUrl && pngUrl) {
-        preloadedCfg = await loadLegacySnapshot(configUrl, externalId);
+        preloadedCfg = await loadLegacySnapshot(configUrl, externalId, decision.printWindow);
         if (!preloadedCfg) return;
         snapshotNeedsRender = snapshotRequiresRender(preloadedCfg);
       }
@@ -1709,7 +1713,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
             const dimsOverride = (widthCmOverride && heightCmOverride)
               ? { widthCm: widthCmOverride, heightCm: heightCmOverride }
               : undefined;
-            const cfg = preloadedCfg ?? await loadLegacySnapshot(configUrl, externalId);
+            const cfg = preloadedCfg ?? await loadLegacySnapshot(configUrl, externalId, decision.printWindow);
             if (!cfg) return;
             const rendered = await renderConfigToBlobUrl(cfg, dimsOverride, detailedRoads);
             if (rendered.ok) {

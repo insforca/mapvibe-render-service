@@ -73,9 +73,10 @@ beforeAll(async () => {
 beforeEach(() => { vi.clearAllMocks(); });
 afterAll(() => vi.restoreAllMocks());
 
-async function invoke(path: string, body: unknown) {
+async function invoke(path: string, body: unknown, destroyed = false) {
   const route = app._router.stack.find((layer: any) => layer.route?.path === path).route;
   const res: any = new EventEmitter();
+  res.destroyed = destroyed;
   res.statusCode = 200;
   res.status = (code: number) => { res.statusCode = code; return res; };
   res.json = res.end = vi.fn((value: unknown) => { res.body = value; res.writableEnded = true; return res; });
@@ -106,6 +107,79 @@ function expectNoDispatch() {
   for (const effect of [frames, put, fulfillGelato, fulfillPrintful, fulfillProdigi]) expect(effect).not.toHaveBeenCalled();
 }
 
+const canvasSku = 'MVS-C-1824-W';
+const canvasBody = { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1,
+  sku: canvasSku, dimensionsArePrintArea: true, configUrl: 'https://blob.invalid/config.json' };
+
+async function canvasOrder(dryRun: boolean, fraction = margin.fraction, destroyed = false) {
+  const planner = await vi.importActual<typeof import('../fulfill-plan.js')>('../fulfill-plan.js');
+  vi.mocked(planFulfillment).mockImplementationOnce(planner.planFulfillment);
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ snapshot: { ...snapshot, margin: { ...margin, fraction } } }));
+  return invoke('/fulfill', { ...canvasBody, dryRun }, destroyed);
+}
+
+it.each([false, true])('rejects a canvas margin before acknowledgement (dryRun=%s)', async dryRun => {
+  const res = await canvasOrder(dryRun);
+  expect(res.statusCode).toBe(400);
+  expect(res.json).toHaveBeenCalledTimes(1);
+  expect(res.body.error).toMatch(/margin.*wrap/i);
+  if (dryRun) expect(notifyFulfillFail).not.toHaveBeenCalled();
+  else {
+    expect(notifyFulfillFail).toHaveBeenCalledExactlyOnceWith('fixture', 'config-render', res.body.error);
+    expect(notifyFulfillFail).toHaveBeenCalledBefore(res.json);
+  }
+  expectNoDispatch();
+});
+
+it('allows zero margin on a canvas dry run without exposing the internal window', async () => {
+  const res = await canvasOrder(true, 0);
+  expect(res.statusCode).toBe(200);
+  expect(res.body).toMatchObject({ sku: canvasSku, wrapApplied: false });
+  expect(res.body).not.toHaveProperty('printWindow');
+  expect(notifyFulfillFail).not.toHaveBeenCalled();
+  expectNoDispatch();
+});
+
+it('warns and stops if the caller disconnected during the catalogue download', async () => {
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    const res = await canvasOrder(false, 0, true);
+    expect(fetch).toHaveBeenCalledBefore(warn);
+    expect(warn).toHaveBeenCalledWith('[fulfill] caller aborted before ack; nothing dispatched', 'fixture');
+    expect(res.json).not.toHaveBeenCalled();
+    expect(notifyFulfillFail).not.toHaveBeenCalled();
+    expectNoDispatch();
+  } finally { warn.mockRestore(); }
+});
+
+it.each([false, true])('refuses canvas proof margins (dimensionsArePrintArea=%s)', async dimensionsArePrintArea => {
+  const res = await invoke('/proof', { sku: canvasSku, snapshot: { ...snapshot, margin, dimensionsArePrintArea } });
+  expect(res.statusCode).toBe(400);
+  expect(res.body.error).toMatch(/margin.*wrap/i);
+  expectNoDispatch();
+});
+
+it.each([false, true])('stops a legacy canvas margin after acknowledgement (png=%s)', async png => {
+  // Legacy has no window today. Supply the actual canvas geometry to exercise the guard.
+  const planner = await vi.importActual<typeof import('../fulfill-plan.js')>('../fulfill-plan.js');
+  const canvas = await planner.planFulfillment({ sku: canvasSku, hasConfigUrl: true, hasPngUrl: png });
+  if (canvas.kind !== 'accept' || canvas.mode !== 'catalogue') throw new Error('Expected canvas fixture');
+  vi.mocked(planFulfillment).mockResolvedValueOnce({
+    kind: 'accept', mode: 'legacy', sku: null, needsRender: !png, printWindow: canvas.printWindow,
+    callerProvider: 'gelato', resolvedProvider: 'gelato', gelatoProductUid: 'fixture', printfulVariantId: 1,
+  });
+  vi.mocked(fetch).mockResolvedValueOnce(Response.json({ snapshot: { ...snapshot, margin } }));
+  const res = await invoke('/fulfill', { ...canvasBody, sku: undefined, pngUrl: png ? 'https://blob.invalid/stale.png' : undefined });
+  expect(res.statusCode).toBe(202);
+  await vi.waitFor(() => expect(notifyFulfillFail).toHaveBeenCalledExactlyOnceWith(
+    'fixture', 'config-render', expect.stringMatching(/margin.*wrap/i)));
+  expect(res.json).toHaveBeenCalledBefore(vi.mocked(fetch));
+  expectNoDispatch();
+});
+
+const textFields = { showPosterText: true, displayCity: 'Lisbon', displayCountry: 'Portugal', fadeStyle: 'fullbleed' };
+const fontWarning = '[fonts] Unknown lockupFont; falling back to roboto';
+
 for (const mode of ['catalogue', 'legacy'] as const) {
   const order = async (fields: object, dryRun = false, png = true, hold?: Promise<void>) => {
     vi.mocked(planFulfillment).mockResolvedValueOnce({
@@ -122,7 +196,7 @@ for (const mode of ['catalogue', 'legacy'] as const) {
     return invoke('/fulfill', { externalId: 'fixture', recipient: {}, label: 'fixture', quantity: 1, dryRun,
       configUrl: 'https://blob.invalid/config.json', pngUrl: png ? 'https://blob.invalid/stale.png' : undefined });
   };
-  const invalidDesigns = [{ lockupFont: 'unknown' }, { margin: { ...margin, fraction: -.1 } },
+  const invalidDesigns = [{ margin: { ...margin, fraction: -.1 } },
     { margin: { ...margin, color: '#fff' } }];
   if (mode === 'catalogue') {
     it.each(invalidDesigns)('catalogue rejects %j with 400 before acknowledgement', async fields => {
@@ -180,6 +254,20 @@ for (const mode of ['catalogue', 'legacy'] as const) {
         expect([...data.subarray(0, 3)]).toEqual([171, 18, 205]);
       }
     });
+  it(`${mode} renders unknown lockup fonts as Roboto`, async () => {
+    const expected = await invoke('/proof', { snapshot: { ...snapshot, ...textFields, lockupFont: 'roboto' } });
+    expect(expected.statusCode).toBe(200);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      vi.mocked(put).mockResolvedValueOnce({ url: 'https://blob.invalid/rendered.png' } as any);
+      const res = await order({ ...textFields, lockupFont: 'unknown' }, false, false);
+      expect(res.statusCode).toBe(202);
+      await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledTimes(1));
+      expect(warn).toHaveBeenCalledWith(fontWarning);
+      expect((vi.mocked(put).mock.calls[0][1] as Buffer).equals(expected.body)).toBe(true);
+      expect(notifyFulfillFail).not.toHaveBeenCalled();
+    } finally { warn.mockRestore(); }
+  });
   it(`${mode} keeps the PNG shortcut for zero margin`, async () => {
     expect((await order({ margin: { ...margin, fraction: 0 } })).statusCode).toBe(202);
     await vi.waitFor(() => expect(fulfillGelato).toHaveBeenCalledWith(
@@ -188,8 +276,26 @@ for (const mode of ['catalogue', 'legacy'] as const) {
   });
 }
 
+it.each(['/render', '/proof'])('%s warns and falls back to Roboto for unknown lockup fonts', async path => {
+  const render = (lockupFont: unknown) => {
+    const cfg = { ...snapshot, ...textFields, lockupFont };
+    return invoke(path, path === '/proof' ? { snapshot: cfg } : cfg);
+  };
+  const expected = await render('roboto');
+  expect(expected.statusCode).toBe(200);
+  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+  try {
+    for (const value of ['unknown', null, '']) {
+      warn.mockClear();
+      const res = await render(value);
+      expect(res.statusCode).toBe(200);
+      expect(warn).toHaveBeenCalledWith(fontWarning);
+      expect(res.body.equals(expected.body)).toBe(true);
+    }
+  } finally { warn.mockRestore(); }
+});
+
 it.each([
-  { lockupFont: 'unknown' }, { lockupFont: null }, { lockupFont: '' },
   { margin: null }, { margin: [] }, { margin: { fraction: 0 } },
   ...[-.01, .101, Infinity, NaN, '0.08'].map(fraction => ({ margin: { ...margin, fraction } })),
   ...['#fff', '123456', '#12345z', '#12345678', 123456].map(color => ({ margin: { ...margin, color } })),

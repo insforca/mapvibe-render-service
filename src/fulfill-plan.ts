@@ -78,6 +78,8 @@ export type FulfillPlan =
       kind: 'dry-run';
       mode: 'catalogue' | 'legacy';
       needsRender: boolean;
+      /** Internal only. The response's wrapApplied can be false even on canvas. */
+      printWindow?: ResolvedPrintWindow;
       body: DryRunRouting;
     }
   | {
@@ -91,6 +93,7 @@ export type FulfillPlan =
       kind: 'accept';
       mode: 'legacy';
       needsRender: boolean;
+      printWindow?: ResolvedPrintWindow;
       sku: string | null;
       callerProvider: 'printful' | 'gelato';
       resolvedProvider: 'printful' | 'gelato';
@@ -158,6 +161,7 @@ export async function planFulfillment(
       kind: 'dry-run',
       mode: 'catalogue',
       needsRender: gate.needsRender,
+      printWindow,
       body: {
         dryRun: true,
         mode: 'catalogue',
