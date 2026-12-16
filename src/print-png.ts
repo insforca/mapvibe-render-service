@@ -17,10 +17,18 @@ export async function encodePrintPng(
   width: number,
   height: number,
   density: number,
+  margin?: { px: number; color: string },
 ): Promise<Buffer> {
   const icc = loadPackagedSrgbIcc().path;
-  return sharp(Buffer.from(rawRgba), { raw: { width, height, channels: 4 } })
-    .flatten({ background: '#ffffff' })
+  const image = sharp(Buffer.from(rawRgba), { raw: { width, height, channels: 4 } })
+    .flatten({ background: '#ffffff' });
+  // The canvas clips the entire composition to the inner viewport. Extend it
+  // once in sheet pixels, after stitching, without resampling any map pixels.
+  if (margin?.px) {
+    const { px, color } = margin;
+    image.extend({ top: px, right: px, bottom: px, left: px, background: color });
+  }
+  return image
     .toColorspace('srgb')
     .withMetadata({ density })
     .withIccProfile(icc)

@@ -40,7 +40,7 @@ import {
 import { computeRenderDims, PRODUCTION_RENDER_CAPS } from './render-dims.js';
 import { memoryWatch } from './memory-watch.js';
 import { isRowEnabled, loadCatalogue, renderTargetForRow } from './catalogue.js';
-import { resolvePrintWindow, type ResolvedPrintWindow } from './print-window.js';
+import { marginViewport, resolvePrintWindow, type PrintMargin, type ResolvedPrintWindow } from './print-window.js';
 import { planFulfillment } from './fulfill-plan.js';
 import { healthIdentity } from './health-info.js';
 import { BUNDLED_FONTS } from './bundled-fonts.js';
@@ -479,6 +479,7 @@ interface RenderParams {
   /** Actual DPI to embed in PNG pHYs metadata. Defaults to 400. */
   dpi?:          number;
   printWindow?: ResolvedPrintWindow;
+  margin?: PrintMargin;
   /**
    * Editor Clean / Detailed toggle. Detailed (`true`) leaves every opacity
    * curve alone. Clean leaves them alone too when `editorStyle` is set.
@@ -526,6 +527,11 @@ async function renderPngInternal(params: RenderParams, collectStripStats?: (stat
   let h = Math.max(100, Math.min(Math.floor(Number(params.height ?? 2400)), MAX_RENDER_PX_WH));
   const ps = Math.sqrt(MAX_PX / (w * h));
   if (ps < 1) { w = Math.floor(w * ps); h = Math.floor(h * ps); }
+
+  // Clamp the full sheet first. The editor bounds and logical viewport
+  // describe the inner map, so its output pixels drive the camera ratio.
+  const inner = params.margin && marginViewport(w, h, params.margin.fraction);
+  if (inner) ({ width: w, height: h } = inner);
 
   // Editor zoom + Terraink pixel ratio. The logical viewport is the internal
   // map (bounds at cfg.zoom), not the print pixel grid, so line-width and
@@ -647,14 +653,14 @@ async function renderPngInternal(params: RenderParams, collectStripStats?: (stat
   if (overlay) {
     const fc = bgColor; // resolved via map.overlayBg → ui.bg → '#f5f5f0'
     const markerCamera: MarkerCamera = { ...camera, center, bearing, pitch };
-    compositePosterOverlay(ctx, w, h, overlay, lat, lng, fc, 'default', params.printWindow, markerCamera);
+    compositePosterOverlay(ctx, w, h, overlay, lat, lng, fc, 'default', params.printWindow, markerCamera, inner?.m);
   }
 
   // Encode as sRGB RGB PNG — flattens alpha onto white, writes DPI, embeds the
   // vendored sRGB ICC profile. compressionLevel 9 is lossless.
   const rawData = (cv.getContext('2d') as any).getImageData(0, 0, w, h).data;
   const actualDensity = params.dpi ?? 400;
-  const pngBuf = await encodePrintPng(rawData, w, h, actualDensity);
+  const pngBuf = await encodePrintPng(rawData, w, h, actualDensity, inner && { px: inner.m, color: params.margin!.color });
   const modeLabel = `${w}x${h}px zoom=${camera.zoom.toFixed(3)} css=${camera.cssWidth}x${camera.cssHeight} ratio=${camera.pixelRatio} (${camera.source})`;
   if (!params.proof) console.log(`[render] done in ${Math.round((Date.now()-renderStart)/1000)}s — ${modeLabel} (Sharp-RGB, ${actualDensity}DPI sRGB)`);
   return pngBuf;
@@ -704,7 +710,10 @@ async function renderTiledPng(
   if (overlay) validateMarkers({ ...overlay, pitch: params.pitch });
   const totalStart = Date.now();
 
-  // Resolve once. Tile centres are translations in the rotated sheet viewport,
+  // Tile offsets, stitching and marker projection all use inner map pixels.
+  const inner = params.margin && marginViewport(totalW, totalH, params.margin.fraction);
+  if (inner) ({ width: totalW, height: totalH } = inner);
+  // Resolve once. Tile centres are translations in the rotated map viewport,
   // not latitude bands of the axis-aligned geographic bounds.
   const sheetCamera = resolvePrintCamera({ zoom: params.zoom, bounds,
     outputWidth: totalW, outputHeight: totalH,
@@ -735,6 +744,7 @@ async function renderTiledPng(
       width:   totalW,
       height:  thisTileH,
       tileCamera,
+      margin: undefined,
       overlay: undefined,
       dpi:     undefined,
       // The slice is the whole tile. A sheet-level wrap must not be applied
@@ -769,12 +779,12 @@ async function renderTiledPng(
     const theme = (overlay.theme ?? {}) as any;
     const [lng, lat] = params.center;
     const markerCamera: MarkerCamera = { ...sheetCamera, center: params.center, bearing: params.bearing ?? 0, pitch: params.pitch ?? 0 };
-    compositePosterOverlay(ctx, totalW, totalH, overlay, lat, lng, theme?.map?.fade ?? '#1B2A4A', 'fullbleed', params.printWindow, markerCamera);
+    compositePosterOverlay(ctx, totalW, totalH, overlay, lat, lng, theme?.map?.fade ?? '#1B2A4A', 'fullbleed', params.printWindow, markerCamera, inner?.m);
   }
 
   const finalRaw      = (ctx.getImageData(0, 0, totalW, totalH) as any).data;
   const actualDensity = params.dpi ?? 400;
-  const pngBuf = await encodePrintPng(finalRaw, totalW, totalH, actualDensity);
+  const pngBuf = await encodePrintPng(finalRaw, totalW, totalH, actualDensity, inner && { px: inner.m, color: params.margin!.color });
 
   if (!params.proof) console.log(`[tiled] done in ${Math.round((Date.now() - totalStart) / 1000)}s — ${totalW}×${totalH}px @ ${actualDensity} DPI`);
   return pngBuf;
@@ -782,6 +792,7 @@ async function renderTiledPng(
 
 // ── MapvibeConfigSnapshot type ───────────────────────────────────────────────
 interface MapvibeConfigSnapshot extends MarkerConfig {
+  margin?:        PrintMargin;
   styleJson:      unknown;
   center:         [number, number];
   zoom:           number;
@@ -1043,6 +1054,7 @@ async function renderConfigToPng(
     printMode: true,
     dpi:       actualDpi,
     printWindow,
+    margin: cfg.margin,
     overlay: {
       markerSchema: cfg.markerSchema, showMarkers: cfg.showMarkers, markers: cfg.markers,
       displayCity:    cfg.displayCity    ?? '',
@@ -1089,14 +1101,11 @@ async function renderConfigToPng(
 }
 
 async function renderConfigToBlobUrl(
-  configUrl: string,
+  cfg: MapvibeConfigSnapshot,
   dimsOverride?: PrintSizeOverride,
   detailedRoads?: boolean,
-  preloadedCfg?: MapvibeConfigSnapshot | null,
   printWindow?: ResolvedPrintWindow,
 ): Promise<ConfigRenderResult<{ url: string }>> {
-  const cfg = preloadedCfg ?? await downloadConfigSnapshot(configUrl);
-  if (!cfg) return { ok: false, kind: 'failed' };
   const rendered = await renderConfigToPng(cfg, { dimsOverride, detailedRoads, printWindow });
   if (!rendered.ok) return rendered;
   const { pngBuffer, width, height, actualDpi } = rendered;
@@ -1124,6 +1133,35 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function finiteNumber(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value);
+}
+
+function snapshotDesignError({ margin }: { margin?: unknown }, printWindow?: ResolvedPrintWindow): string | undefined {
+  if (margin === undefined) return;
+  if (!isRecord(margin) || !finiteNumber(margin.fraction) || margin.fraction < 0 || margin.fraction > 0.1) {
+    return 'margin.fraction must be a finite number between 0 and 0.1';
+  }
+  if (typeof margin.color !== 'string' || !/^#[0-9a-f]{6}$/i.test(margin.color)) {
+    return 'margin.color must be a #RRGGBB hex color';
+  }
+  if (margin.fraction > 0 && printWindow?.hasWrap) {
+    return 'A positive margin is not supported on canvas with a wrap. Set margin.fraction to 0 or omit margin.';
+  }
+}
+
+function snapshotRequiresRender(cfg: MapvibeConfigSnapshot): boolean {
+  return validateMarkers(cfg).length > 0 || cfg.lockupFont === 'editorial' || (cfg.margin?.fraction ?? 0) > 0;
+}
+
+async function loadLegacySnapshot(
+  configUrl: string, externalId: string, printWindow?: ResolvedPrintWindow,
+): Promise<MapvibeConfigSnapshot | null> {
+  const cfg = await downloadConfigSnapshot(configUrl);
+  const reason = cfg ? snapshotDesignError(cfg, printWindow) : 'Config snapshot could not be loaded';
+  if (reason) {
+    notifyFulfillFail(externalId, 'config-render', reason);
+    return null;
+  }
+  return cfg;
 }
 
 interface ProofBody extends PrintSizeOverride {
@@ -1178,13 +1216,6 @@ app.post('/proof', (req, res, next) => {
       res.status(400).json({ error: 'Invalid snapshot or proof options' });
       return;
     }
-    validateMarkers(req.body.snapshot);
-    // Start only on an idle renderer. add() takes the slot synchronously, so
-    // competing proofs cannot build a backlog in front of a paid order.
-    if (renderQueue.pending || renderQueue.size) {
-      res.status(503).json({ error: 'Renderer busy, retry the proof later' });
-      return;
-    }
     const { snapshot, sku, widthCm, heightCm, detailedRoads, maxHeight } = req.body;
     let dimsOverride: PrintSizeOverride = { widthCm, heightCm };
     let printWindow: ResolvedPrintWindow | undefined;
@@ -1194,6 +1225,15 @@ app.post('/proof', (req, res, next) => {
       const target = renderTargetForRow(row);
       dimsOverride = target;
       printWindow = resolvePrintWindow(target, snapshot.dimensionsArePrintArea === true);
+    }
+    const designError = snapshotDesignError(snapshot, printWindow);
+    if (designError) throw new ProofInputError(designError);
+    validateMarkers(snapshot);
+    // Start only on an idle renderer. add() takes the slot synchronously, so
+    // competing proofs cannot build a backlog in front of a paid order.
+    if (renderQueue.pending || renderQueue.size) {
+      res.status(503).json({ error: 'Renderer busy, retry the proof later' });
+      return;
     }
     await renderQueue.add(() => memoryWatch.track('proof', async () => {
       const print = await renderConfigToPng(snapshot, { dimsOverride, printWindow, detailedRoads, proof: true });
@@ -1242,6 +1282,7 @@ app.get('/health', (req: Request, res: Response) => {
   commit: identity.commit,
   build: identity.build,
   capabilities: identity.capabilities,
+  editorial: 1,
   dryRun: identity.dryRun,
   printfulAutoConfirm: identity.printfulAutoConfirm,
   engine:  'maplibre',
@@ -1294,7 +1335,7 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
 
   const {
     styleJson, center, zoom, bounds, width=2400, height=2400, bearing=0, pitch=0, printMode=false,
-    mapWidth, mapHeight,
+    mapWidth, mapHeight, margin,
     displayCity, displayCountry, fontFamily, lockupFont, lockupLayout, showCity, showCountry, showCoords, showPosterText, fadeStyle, includeCredits, textLayout, theme,
     // engine 'osm' is a hard error. osmTheme / osmDist / themeJson are ignored.
     // previewMode marks an editor preview tile; it does not select a renderer.
@@ -1305,6 +1346,8 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
     minorRoads,
   } = req.body;
 
+  const designError = snapshotDesignError(req.body);
+  if (designError) { res.status(400).json({ error: designError }); return; }
   try { validateMarkers(req.body); } catch (err) {
     if (err instanceof InvalidMarkersError) { res.status(400).json({ error: err.reason, detail: err.message }); return; }
     throw err;
@@ -1387,7 +1430,7 @@ app.post('/render', async (req: Request, res: Response): Promise<void> => {
         return;
       }
       const png = await renderPngInternal({
-        styleJson, center, zoom, bounds, bearing, pitch, width, height, printMode, overlay,
+        styleJson, center, zoom, bounds, bearing, pitch, width, height, printMode, overlay, margin,
         minorRoads: minorRoads === true,
         // styleJson on this route is the editor's map.getStyle() snapshot.
         editorStyle: true,
@@ -1516,31 +1559,36 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   let dimensionsArePrintArea = body.dimensionsArePrintArea === true;
   let plan = await planFulfillment(planInput({ dimensionsArePrintArea }));
 
-  // Catalogue orders need every supplied snapshot validated before we ack. Legacy orders
-  // download it after 202, which is what they do today — the ack stays fast
-  // so a slow blob fetch cannot hold the Shopify webhook open. A dry run
-  // downloads only to read dimensionsArePrintArea and to fail a bad configUrl;
-  // it does not render pixels and does not call a vendor.
+  // Only catalogue orders download and validate the snapshot before ack.
+  // Legacy dry runs return the plan without fetching the snapshot.
   let preloadedCfg: MapvibeConfigSnapshot | null = null;
-  let snapshotHasMarkers = false;
+  let snapshotNeedsRender = false;
   if ((plan.kind === 'accept' || plan.kind === 'dry-run') && plan.mode === 'catalogue' && configUrl) {
     preloadedCfg = await downloadConfigSnapshot(configUrl);
+    if (res.destroyed) {
+      console.warn('[fulfill] caller aborted before ack; nothing dispatched', externalId);
+      return;
+    }
     if (!preloadedCfg) {
-      // Without the snapshot we cannot know whether the supplied PNG needs icons.
       plan = await planFulfillment(planInput({ dimensionsArePrintArea, configDownloaded: false }));
     }
   }
 
-  if (preloadedCfg) {
-    try { snapshotHasMarkers = validateMarkers(preloadedCfg).length > 0; } catch (err) {
+  if (preloadedCfg && (plan.kind === 'accept' || plan.kind === 'dry-run')) {
+    const designError = snapshotDesignError(preloadedCfg, plan.printWindow);
+    if (designError) {
+      if (plan.kind !== 'dry-run') notifyFulfillFail(externalId, 'config-render', designError);
+      res.status(400).json({ error: designError });
+      return;
+    }
+    try { snapshotNeedsRender = snapshotRequiresRender(preloadedCfg); } catch (err) {
       if (!(err instanceof InvalidMarkersError)) throw err;
       // A dry run reports the problem in its response only, like every other dry-run rejection.
       if (plan.kind !== 'dry-run') notifyInvalidMarkers(externalId, err);
       res.status(422).json({ error: err.reason, detail: err.message });
       return;
     }
-    if ((plan.kind === 'accept' || plan.kind === 'dry-run')
-        && (plan.needsRender || snapshotHasMarkers)
+    if ((plan.needsRender || snapshotNeedsRender)
         && preloadedCfg.dimensionsArePrintArea === true && !dimensionsArePrintArea) {
       dimensionsArePrintArea = true;
       plan = await planFulfillment(planInput({ dimensionsArePrintArea: true, configDownloaded: true }));
@@ -1574,7 +1622,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
   // first; the async render below raises the same alert and does not call a
   // vendor. Holding the legacy ack open for the blob fetch would risk a
   // Shopify webhook timeout and a second dispatch.
-  if (preloadedCfg && (decision.needsRender || snapshotHasMarkers)) {
+  if (preloadedCfg && (decision.needsRender || snapshotNeedsRender)) {
     const styleRoute = resolveFulfillRoute(preloadedCfg, RENDER_ENGINE, detailedRoads);
     if (styleRoute.engine === 'rejected') {
       notifyRejectedFulfillRoute(styleRoute, {
@@ -1649,17 +1697,14 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     let failSku = decision.mode === 'catalogue' ? decision.gate.sku : (decision.sku ?? 'legacy');
 
     if (decision.mode === 'legacy') {
-      // Config-only orders already download and validate inside the render queue.
-      // Inspect a snapshot accompanying a PNG before allowing the passthrough.
+      // Config-only orders download inside the render queue. Inspect a
+      // snapshot accompanying a PNG before allowing the passthrough.
       if (configUrl && pngUrl) {
-        preloadedCfg = await downloadConfigSnapshot(configUrl);
-        if (!preloadedCfg) {
-          notifyFulfillFail(externalId, 'config-render', 'Config snapshot could not be loaded');
-          return;
-        }
-        snapshotHasMarkers = validateMarkers(preloadedCfg).length > 0;
+        preloadedCfg = await loadLegacySnapshot(configUrl, externalId, decision.printWindow);
+        if (!preloadedCfg) return;
+        snapshotNeedsRender = snapshotRequiresRender(preloadedCfg);
       }
-      finalPngUrl = snapshotHasMarkers ? null : (pngUrl ?? null);
+      finalPngUrl = snapshotNeedsRender ? null : (pngUrl ?? null);
       if (!finalPngUrl && configUrl) {
         console.log(`[fulfill] Config path — rendering for ${externalId}`);
         await renderQueue.add(async () => memoryWatch.track(
@@ -1668,7 +1713,9 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
             const dimsOverride = (widthCmOverride && heightCmOverride)
               ? { widthCm: widthCmOverride, heightCm: heightCmOverride }
               : undefined;
-            const rendered = await renderConfigToBlobUrl(configUrl, dimsOverride, detailedRoads, preloadedCfg);
+            const cfg = preloadedCfg ?? await loadLegacySnapshot(configUrl, externalId, decision.printWindow);
+            if (!cfg) return;
+            const rendered = await renderConfigToBlobUrl(cfg, dimsOverride, detailedRoads);
             if (rendered.ok) {
               finalPngUrl = rendered.url;
             } else if (rendered.kind === 'rejected') {
@@ -1691,7 +1738,7 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
     } else {
       const accepted = decision.gate;
       const printWindow = decision.printWindow;
-      const needsRender = accepted.needsRender || snapshotHasMarkers;
+      const needsRender = accepted.needsRender || snapshotNeedsRender;
       finalPngUrl = needsRender ? null : (pngUrl ?? null);
       if (needsRender) {
         console.log(`[fulfill] Config path — ${accepted.sku} ${accepted.widthCm}×${accepted.heightCm} cm → ${accepted.dims.width}×${accepted.dims.height}px @ ${accepted.dims.actualDpi} DPI wrap=${printWindow.wrapApplied}`);
@@ -1699,10 +1746,9 @@ app.post('/fulfill', async (req: Request, res: Response): Promise<void> => {
           `fulfill ${externalId} ${accepted.sku} ${accepted.widthCm}×${accepted.heightCm}cm`,
           async () => {
             const rendered = await renderConfigToBlobUrl(
-              configUrl!,
+              preloadedCfg!,
               { widthCm: accepted.widthCm, heightCm: accepted.heightCm },
               detailedRoads,
-              preloadedCfg,
               printWindow,
             );
             if (rendered.ok) {

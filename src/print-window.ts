@@ -13,6 +13,18 @@ export interface ProjectedBox {
   y1: number;
 }
 
+export interface PrintMargin { fraction: number; color: string }
+
+/**
+ * Studio mirror: W × H is the full SKU sheet in final output pixels.
+ * m = Math.round(fraction * Math.min(W, H)). The inner map viewport starts
+ * at (m, m) and measures (W - 2m) × (H - 2m). Round once, before tiling.
+ */
+export function marginViewport(W: number, H: number, fraction: number) {
+  const m = Math.round(fraction * Math.min(W, H));
+  return { m, width: W - 2 * m, height: H - 2 * m };
+}
+
 export function expandProjectedWindow(
   x0: number,
   x1: number,

@@ -39,12 +39,16 @@ export const TEXT_DIMENSION_REFERENCE_PX = 3600;
 export const EDGE_MARGIN = 0.02;
 /** Short side of the desktop poster the editor DOM was measured on. */
 export const EDITOR_POSTER_SHORT_PX = 482.390625;
-export type LockupFont = 'space-plex' | 'roboto';
+export type LockupFont = 'space-plex' | 'roboto' | 'editorial';
 /** New-design producers must persist this id; absent snapshots remain legacy. */
 export const DEFAULT_LOCKUP_FONT: LockupFont = 'space-plex';
 
+export function isLockupFont(value: unknown): value is LockupFont {
+  return value === 'space-plex' || value === 'roboto' || value === 'editorial';
+}
+
 export function resolveLockupFont(value?: unknown): LockupFont {
-  if (value === 'space-plex' || value === 'roboto') return value;
+  if (isLockupFont(value)) return value;
   if (value !== undefined) console.warn('[fonts] Unknown lockupFont; falling back to roboto');
   return 'roboto';
 }
@@ -111,6 +115,9 @@ function faceMetrics(ascent: number, descent: number, unitsPerEm: number) {
 /** Studio mirror: hhea ascent / positive descent / head.unitsPerEm.
  * Space Grotesk Bold 984/292/1000 => baseline .921;
  * Plex Mono Light and Regular 1025/275/1000 => .950.
+ * Editorial city: picker/PlayfairDisplay-Bold.ttf (700), 1082/251/1000.
+ * Country and coords: picker/Montserrat-Regular.ttf (400), 968/251/1000.
+ * v2 reads hhea/head and glyph ink from those same registered picker files.
  * Keep explicit 1.15 line boxes; negative half-leading is intentional.
  * Legacy Roboto freezes the previous 1900/500/2048 layout => .916796875.
  * Those historical constants are NOT the bundled Roboto's actual hhea
@@ -119,7 +126,10 @@ function faceMetrics(ascent: number, descent: number, unitsPerEm: number) {
 export const LOCKUP_METRICS = {
   roboto: { city: faceMetrics(1900, 500, 2048), country: faceMetrics(1900, 500, 2048), coords: faceMetrics(1900, 500, 2048) },
   'space-plex': { city: faceMetrics(984, 292, 1000), country: faceMetrics(1025, 275, 1000), coords: faceMetrics(1025, 275, 1000) },
+  editorial: { city: faceMetrics(1082, 251, 1000), country: faceMetrics(968, 251, 1000), coords: faceMetrics(968, 251, 1000) },
 };
+const editorialCity = resolvePickerFont('Playfair Display')!.faces.find(f => f.weight === '700')!;
+const editorialBody = resolvePickerFont('Montserrat')!.faces.find(f => f.weight === '400')!;
 export const CSS_BASELINE_EM = LOCKUP_METRICS.roboto.city.baselineEm;
 
 const CITY_MIN = 110;
@@ -466,20 +476,23 @@ export function drawPosterText(
   const picker = resolvePickerFont(pickerValue);
   const selectedLockup: LockupFont = pickerValue ? 'roboto' : resolveLockupFont(lockupFont);
   const spacePlex = selectedLockup === 'space-plex';
-  const titleFamily = spacePlex ? '"Space Grotesk"' : picker
+  const editorial = selectedLockup === 'editorial';
+  const titleFamily = editorial ? `"${editorialCity.family}"` : spacePlex ? '"Space Grotesk"' : picker
     ? pickerFamily(picker, 700) + ',Roboto,sans-serif' : 'Roboto';
   const lightFamily = spacePlex ? '"IBM Plex Mono Light"' : picker
     ? pickerFamily(picker, 300) + ',"Roboto Light",Roboto,sans-serif' : '"Roboto Light",Roboto,sans-serif';
-  const coordsFamily = spacePlex ? '"IBM Plex Mono"' : picker
+  const coordsFamily = editorial ? `"${editorialBody.family}"` : spacePlex ? '"IBM Plex Mono"' : picker
     ? pickerFamily(picker, 400) + ',Roboto,sans-serif' : 'Roboto';
   const creditFamily = spacePlex ? coordsFamily : lightFamily;
   const creditWeight = spacePlex ? '400' : '300';
+  const countryFont = (size: number) => editorial ? '400 ' + size + 'px ' + coordsFamily : '300 ' + size + 'px ' + lightFamily;
 
   const credit = layoutPosterCredits(W, H, showText, options.creditInsetPx);
   const creditFont = creditWeight + ' ' + credit.size + 'px ' + creditFamily;
   if (v2) paintCredits(ctx, credit, creditFont, credits, { read: canvasCreditPixels(ctx) });
 
   const faceFile = (role: 'city' | 'country' | 'coords') => {
+    if (editorial) return (role === 'city' ? editorialCity : editorialBody).staticFile;
     const weight = role === 'city' ? 700 : role === 'country' ? 300 : 400;
     return picker ? (picker.faces.find(f => +f.weight === weight) ?? picker.faces.find(f => f.weight === '400')!).staticFile
       : spacePlex ? ({ city: 'SpaceGrotesk-Bold.ttf', country: 'IBMPlexMono-Light.ttf', coords: 'IBMPlexMono-Regular.ttf' })[role]
@@ -501,7 +514,7 @@ export function drawPosterText(
         const font = role === 'city'
           ? '700 ' + fontPx + 'px ' + titleFamily
           : role === 'country'
-            ? '300 ' + fontPx + 'px ' + lightFamily
+            ? countryFont(fontPx)
             : '400 ' + fontPx + 'px ' + coordsFamily;
         const measured = measureCanvasGlyph(ctx, font, text, v2);
         if (!v2) return measured;
@@ -534,7 +547,7 @@ export function drawPosterText(
     }
     if (laid.divider.width > 0) ctx.stroke();
 
-    ctx.font = '300 ' + laid.country.size + 'px ' + lightFamily;
+    ctx.font = countryFont(laid.country.size);
     drawSpaced(ctx, laid.country.text, laid.country.x, laid.country.y, laid.country.spacing, laid.country.size, laid.align, v2);
 
     ctx.globalAlpha = 0.7;
@@ -659,16 +672,20 @@ export function applyFades(ctx: any, W: number, H: number, color: string, fadeSt
   ctx.fillRect(0, bY, W, bH);
 }
 
-/** Shared compositor for both render paths. Legacy fade choices stay frozen. */
+/** Markers project into inner map pixels. Fades, lockup and credits use
+ * that same canvas, local to the visible face when there is a canvas wrap. */
 export function compositePosterOverlay(ctx: any, width: number, height: number, overlay: any,
-  lat: number, lon: number, legacyFadeColor: string, legacyFadeStyle: string, printWindow?: ResolvedPrintWindow, markerCamera?: MarkerCamera): void {
+  lat: number, lon: number, legacyFadeColor: string, legacyFadeStyle: string, printWindow?: ResolvedPrintWindow, markerCamera?: MarkerCamera, marginPx = 0): void {
   const markers = validateMarkers(overlay);
   if (markers.length) {
     if (!markerCamera) throw new Error('Resolved print camera required for markers');
     drawMarkers(ctx, width, height, markers, markerCamera, printWindow);
   }
+  // Convert the frame allowance at full sheet scale. The margin already
+  // supplies this much clearance, so only the shortfall moves credits.
+  const sheetWidth = width + 2 * marginPx;
   const inset = printWindow?.safeInsetIn && printWindow.visibleWIn > 0
-    ? printWindow.safeInsetIn * (printWindow.hasWrap ? width * printWindow.visibleFractionW : width) / printWindow.visibleWIn
+    ? Math.max(0, printWindow.safeInsetIn * (printWindow.hasWrap ? sheetWidth * printWindow.visibleFractionW : sheetWidth) / printWindow.visibleWIn - marginPx)
     : undefined;
   if (inset) overlay = { ...overlay, creditInsetPx: inset };
   if (printWindow?.hasWrap) {
