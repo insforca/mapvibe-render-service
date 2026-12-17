@@ -54,6 +54,14 @@ const DESIGN_B_DRY_RUN = [
     sku: 'MVS-C-2436-W', png: false,
     body: { vendor: 'printful', gelatoProductUid: null, printfulVariantId: 15700, productRef: '15700', printArea: { widthIn: 27, heightIn: 39 }, dpi: 369, widthPx: 9963, heightPx: 14391, wrapApplied: true },
   },
+  {
+    sku: 'MVS-PR-1824', png: true,
+    body: { vendor: 'prodigi', productRef: 'GLOBAL-HPR-18X24', gelatoProductUid: null, printfulVariantId: null, widthCm: 45.72, heightCm: 60.96, dpi: 400, widthPx: 7200, heightPx: 9600, printArea: { widthIn: 18, heightIn: 24 }, wrapApplied: false },
+  },
+  {
+    sku: 'MVS-PR-2436', png: true,
+    body: { vendor: 'prodigi', productRef: 'GLOBAL-HPR-24X36', gelatoProductUid: null, printfulVariantId: null, widthCm: 60.96, heightCm: 91.44, dpi: 400, widthPx: 9600, heightPx: 14400, printArea: { widthIn: 24, heightIn: 36 }, wrapApplied: false },
+  },
 ] as const;
 
 beforeEach(() => {
@@ -152,7 +160,9 @@ describe('planFulfillment — no vendor order call', () => {
       throw new Error('network must not be used');
     });
     vi.stubGlobal('fetch', fetchSpy);
-    expect(DESIGN_B_DRY_RUN).toHaveLength(10);
+    vi.stubEnv('CATALOGUE_DESIGN', 'B');
+    vi.stubEnv('CATALOGUE_ENABLE_OPTIONAL', undefined);
+    expect(DESIGN_B_DRY_RUN).toHaveLength(12);
     for (const row of DESIGN_B_DRY_RUN) {
       const plan = await planFulfillment({
         sku: row.sku,
