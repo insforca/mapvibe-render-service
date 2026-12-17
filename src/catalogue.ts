@@ -1,10 +1,10 @@
 /**
- * Runtime catalogue: SKU → vendor → product UID / Printful variant → print
+ * Runtime catalogue: SKU → vendor → product reference → print
  * area. Loaded from data/catalogue-skus.csv (the columns sku-validate.py
- * reads). Design B is on by default. Optional premium rows stay in the file
- * and are routed only when CATALOGUE_ENABLE_OPTIONAL=true.
+ * reads). Design B enables 12 rows by default, including both Photo Rag sizes.
+ * CATALOGUE_ENABLE_OPTIONAL=true enables all 17 rows.
  *
- * This module does not call Gelato or Printful.
+ * This module makes no vendor calls.
  */
 import { readFileSync } from 'fs';
 import { join } from 'path';
@@ -196,9 +196,8 @@ export function loadCatalogue(path: string = defaultCataloguePath()): CatalogueR
 }
 
 /**
- * Design B is the live set. CATALOGUE_ENABLE_OPTIONAL=true also routes the
- * premium rows that are in the table but not in design B (16×20 poster,
- * natural-oak frames, gallery canvas including 30×40).
+ * The five optional rows in design B are the 16×20 poster, both natural-oak
+ * frames and both gallery canvases (18×24 and 30×40).
  */
 export function isRowEnabled(row: CatalogueRow, env: NodeJS.ProcessEnv = process.env): boolean {
   if ((env.CATALOGUE_ENABLE_OPTIONAL ?? '').trim().toLowerCase() === 'true') return true;

@@ -149,14 +149,25 @@ describe('fulfillProdigi', () => {
 });
 
 describe('catalogue routing', () => {
-  it('Photo Rag rows are off by default and route to Prodigi when optional rows are enabled', () => {
-    const input = { sku: 'MVS-PR-1824', hasPngUrl: false, hasConfigUrl: true, configDownloaded: true } as any;
-    const off = evaluateFulfillGate(input);
-    expect(off).toMatchObject({ ok: false, reason: 'sku-disabled' });
-    vi.stubEnv('CATALOGUE_ENABLE_OPTIONAL', 'true');
-    const on = evaluateFulfillGate(input) as any;
-    expect(on).toMatchObject({ ok: true, vendor: 'prodigi', prodigiSku: 'GLOBAL-HPR-18X24', gelatoProductUid: null, printfulVariantId: null });
-    expect(on.dims).toMatchObject({ width: 7200, height: 9600 });
+  beforeEach(() => {
+    vi.stubEnv('CATALOGUE_DESIGN', 'B');
+    vi.stubEnv('CATALOGUE_ENABLE_OPTIONAL', undefined);
+  });
+
+  it.each([
+    { sku: 'MVS-PR-1824', prodigiSku: 'GLOBAL-HPR-18X24', width: 7200, height: 9600 },
+    { sku: 'MVS-PR-2436', prodigiSku: 'GLOBAL-HPR-24X36', width: 9600, height: 14400 },
+  ])('routes $sku to Prodigi in design B without the optional flag', ({ sku, prodigiSku, width, height }) => {
+    const result = evaluateFulfillGate({ sku, hasPngUrl: false, hasConfigUrl: true, configDownloaded: true });
+    expect(result).toMatchObject({
+      ok: true, mode: 'catalogue', vendor: 'prodigi', prodigiSku,
+      gelatoProductUid: null, printfulVariantId: null, dims: { width, height },
+    });
+  });
+
+  it('refuses the optional 16x20 poster without the flag', () => {
+    const result = evaluateFulfillGate({ sku: 'MVS-P-1620', hasPngUrl: true, hasConfigUrl: false });
+    expect(result).toMatchObject({ ok: false, httpStatus: 422, reason: 'sku-disabled' });
   });
 
   it('the planner treats Prodigi as an order endpoint it must never call', () => {

@@ -29,6 +29,8 @@ const DESIGN_B = [
   'MVS-F-2436-BR',
   'MVS-C-1824-W',
   'MVS-C-2436-W',
+  'MVS-PR-1824',
+  'MVS-PR-2436',
 ];
 
 const OPTIONAL = [
@@ -37,8 +39,6 @@ const OPTIONAL = [
   'MVS-F-2436-NT',
   'MVS-C-1824',
   'MVS-C-3040',
-  'MVS-PR-1824',
-  'MVS-PR-2436',
 ];
 
 beforeEach(() => {
@@ -85,14 +85,16 @@ describe('catalogue table', () => {
     expect(rows[0].inDesigns).toEqual(['A', 'B', 'C']);
   });
 
-  it('enables Design B by default and keeps optional premium rows disabled until the flag is set', () => {
+  it('enables Design B by default and keeps the five optional rows disabled until the flag is set', () => {
+    vi.stubEnv('CATALOGUE_DESIGN', undefined);
+    vi.stubEnv('CATALOGUE_ENABLE_OPTIONAL', undefined);
     const rows = loadCatalogue();
     const enabled = rows.filter(r => isRowEnabled(r)).map(r => r.sku).sort();
+    expect(enabled).toHaveLength(12);
     expect(enabled).toEqual([...DESIGN_B].sort());
-    for (const sku of OPTIONAL) {
-      const row = rows.find(r => r.sku === sku)!;
-      expect(isRowEnabled(row)).toBe(false);
-    }
+    const disabled = rows.filter(r => !isRowEnabled(r)).map(r => r.sku).sort();
+    expect(disabled).toHaveLength(5);
+    expect(disabled).toEqual([...OPTIONAL].sort());
 
     vi.stubEnv('CATALOGUE_ENABLE_OPTIONAL', 'true');
     expect(rows.filter(r => isRowEnabled(r))).toHaveLength(17);
